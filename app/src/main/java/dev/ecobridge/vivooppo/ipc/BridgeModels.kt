@@ -11,6 +11,7 @@ data class BridgeSettings(
     val spatialHeadTracking: Boolean = true,
     val verboseLogging: Boolean = true,
     val enabled: Boolean = true,
+    val connectionPopupEnabled: Boolean = true,
 ) {
     fun toJson(): String = JSONObject().apply {
         put("targetMac", targetMac.trim().uppercase())
@@ -19,6 +20,7 @@ data class BridgeSettings(
         put("spatialHeadTracking", spatialHeadTracking)
         put("verboseLogging", verboseLogging)
         put("enabled", enabled)
+        put("connectionPopupEnabled", connectionPopupEnabled)
     }.toString()
 
     companion object {
@@ -32,6 +34,7 @@ data class BridgeSettings(
                     spatialHeadTracking = o.optBoolean("spatialHeadTracking", true),
                     verboseLogging = o.optBoolean("verboseLogging", true),
                     enabled = o.optBoolean("enabled", true),
+                    connectionPopupEnabled = o.optBoolean("connectionPopupEnabled", true),
                 )
             }
         }.getOrDefault(BridgeSettings())

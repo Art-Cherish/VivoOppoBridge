@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.Process
+import dev.ecobridge.vivooppo.ui.ConnectionPopupController
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -42,8 +43,21 @@ class BridgeProvider : ContentProvider() {
                 }
                 "publish_state" -> {
                     val json = extras?.getString("json")
+                    val previous = BridgeState.fromJson(prefs.getString(KEY_STATE, null))
                     prefs.edit().putString(KEY_STATE, json).apply()
-                    if (!json.isNullOrBlank()) broadcastState(json)
+                    if (!json.isNullOrBlank()) {
+                        broadcastState(json)
+                        val next = BridgeState.fromJson(json)
+                        if (next != null && next.connected) {
+                            val settings = BridgeSettings.fromJson(prefs.getString(KEY_SETTINGS, null))
+                            ConnectionPopupController.onBridgeConnected(
+                                requireContext(),
+                                previous,
+                                next,
+                                settings,
+                            )
+                        }
+                    }
                     result.putBoolean("ok", true)
                 }
                 "get_settings" -> {
@@ -54,6 +68,9 @@ class BridgeProvider : ContentProvider() {
                     val json = extras?.getString("json")
                     val settings = BridgeSettings.fromJson(json)
                     prefs.edit().putString(KEY_SETTINGS, settings.toJson()).apply()
+                    if (!settings.connectionPopupEnabled || !settings.enabled) {
+                        ConnectionPopupController.cancelPending(requireContext())
+                    }
                     runCatching {
                         requireContext().sendBroadcast(
                             Intent(ACTION_RECONFIGURE)

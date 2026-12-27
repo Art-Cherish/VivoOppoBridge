@@ -21,6 +21,12 @@ endorsement by the upstream authors.
   2026-11-11 OPPO Enco X3 listening-mode notes document product ID `0x067410`,
   top-level write masks and sub-index normalization. The same byte facts were
   independently re-observed on the Enco X3 used to validate VivoOppoBridge 1.4.4.
+- **[pzcn/OPods](https://github.com/pzcn/OPods)** (`v1.0.0-rc3`) — GPL-3.0-only.
+  Its `ModelDocument`, `FilamentModel` and `ModelTexture` components informed
+  and were adapted for `PopupModelDocument`, `PopupFilamentModel` and
+  `PopupModelTextureView` to render user-imported local `.glb` / `.vfxms` 3D
+  models. No proprietary product photos, models or CDN-fetched assets are
+  bundled in this repository or APK.
 - Earlier community references acknowledged by the original project:
   **Leaf-lsgtky/OppoPods**, **1812z/OppoPods**, **HyperPods** and the
   **OppoPodsManager** protocol notes. Only protocol facts and independently
@@ -40,10 +46,12 @@ endorsement by the upstream authors.
 
 ## Build-time dependencies
 
-Gradle resolves Android Gradle Plugin 8.7.3, Kotlin 2.0.21, JUnit 4.13.2 and
-org.json:json:20231013 from their normal repositories. Their license files are
-included in the resolved artifacts and they are not vendored in this repository
-except for the Xposed API jar noted above.
+Gradle resolves Android Gradle Plugin 8.7.3, Kotlin 2.0.21, Google Filament
+1.74.0 (`filament-android`, `gltfio-android`, `filament-utils-android`, Apache
+License 2.0), JUnit 4.13.2 and org.json:json:20231013 from their normal
+repositories. Their license files are included in the resolved artifacts and
+they are not vendored in this repository except for the Xposed API jar noted
+above.
 
 ## Trademarks
 

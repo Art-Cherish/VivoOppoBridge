@@ -99,4 +99,16 @@ object OriginConnectCenterPayloads {
         val mode = NoiseMode.fromOptionKey(obj.optString("option")) ?: return null
         mac to mode
     }.getOrNull()
+
+    /**
+     * The ConnectCenter "连接/重新连接" button emits event="Connect" for the deviceId.
+     * The original Bluetooth observer only calls connectAllEnabledProfiles(); because A2DP/HFP
+     * stay connected after HeyMelody steals the private RFCOMM socket, that call cannot recover
+     * our bridge. The hook additionally enqueues RECONNECT for the Bluetooth process.
+     */
+    fun parseConnectDispatch(json: String): String? = runCatching {
+        val obj = JSONObject(json)
+        if (obj.optString("event") != "Connect") return null
+        obj.optString("deviceId").trim().uppercase().takeIf { it.isNotEmpty() }
+    }.getOrNull()
 }

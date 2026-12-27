@@ -1,5 +1,6 @@
 package dev.ecobridge.vivooppo.ipc
 
+import android.app.ActivityManager
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Intent
@@ -70,6 +71,7 @@ class BridgeProvider : ContentProvider() {
                         result.putString("error", "invalid control")
                     } else {
                         appendControl(control)
+                        if (control.action == BridgeAction.RECONNECT) stopCompetingControlApp()
                         sendControlBroadcast(control)
                         result.putBoolean("ok", true)
                     }
@@ -134,6 +136,22 @@ class BridgeProvider : ContentProvider() {
                 .putExtra("control_json", control.toJsonString())
                 .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             requireContext().sendBroadcast(intent)
+        }
+    }
+
+    /**
+     * Explicit user reconnect means this bridge takes control back. HeyMelody may keep a second
+     * RFCOMM session in its background process and overwrite mode changes even after we reconnect.
+     * Killing only that background process releases its socket; the Bluetooth process then opens
+     * the fresh RFCOMM session. This is never called for ordinary noise/battery updates.
+     */
+    private fun stopCompetingControlApp() {
+        runCatching {
+            val am = requireContext().getSystemService(ActivityManager::class.java) ?: return
+            am.killBackgroundProcesses(COMPETING_CONTROL_PACKAGE)
+            appendLog("Provider", "reconnect: requested background stop of $COMPETING_CONTROL_PACKAGE")
+        }.onFailure {
+            appendLog("Provider", "reconnect: background stop failed: ${it.javaClass.simpleName}: ${it.message}")
         }
     }
 
@@ -202,6 +220,7 @@ class BridgeProvider : ContentProvider() {
         const val KEY_LOGS = "logs"
         const val MAX_LOG_LINES = 300
         const val CONTROL_TTL_MS = 15_000L
+        const val COMPETING_CONTROL_PACKAGE = "com.heytap.headset"
 
         fun uri(): Uri = Uri.parse("content://$AUTHORITY")
     }

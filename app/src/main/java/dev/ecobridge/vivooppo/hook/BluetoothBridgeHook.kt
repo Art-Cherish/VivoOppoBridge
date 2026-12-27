@@ -14,6 +14,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import dev.ecobridge.vivooppo.config.BridgeConfig
 import dev.ecobridge.vivooppo.ipc.BridgeAction
@@ -45,6 +46,10 @@ object BluetoothBridgeHook {
     @Volatile private var activeMac: String? = null
     private var setupAttempt = 0
     @Volatile private var pendingClassLoader: ClassLoader? = null
+    @Volatile private var lastKnownMac: String? = null
+    private var reconnectToken: Long = 0L
+    @Volatile private var reconnectMac: String? = null
+    @Volatile private var reconnectUntil: Long = 0L
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
         BridgeLog.info(TAG, "Bluetooth hook loading")
@@ -108,12 +113,18 @@ object BluetoothBridgeHook {
             BridgeProvider.ACTION_RECONFIGURE -> {
                 val settings = BridgeClient.getSettings(context)
                 BridgeLog.info(TAG, "settings changed enabled=${settings.enabled} target=${settings.targetMac}")
-                if (!settings.enabled) stopActive("disabled")
+                if (!settings.enabled) {
+                    cancelReconnectWindow()
+                    stopActive("disabled")
+                }
                 else if (activeThread == null) scanConnectedProfiles()
             }
             BluetoothAdapter.ACTION_STATE_CHANGED -> {
                 val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
-                if (state == BluetoothAdapter.STATE_OFF) stopActive("bluetooth off")
+                if (state == BluetoothAdapter.STATE_OFF) {
+                    cancelReconnectWindow()
+                    stopActive("bluetooth off")
+                }
                 if (state == BluetoothAdapter.STATE_ON) main.postDelayed({ scanConnectedProfiles() }, 800L)
             }
             BluetoothDevice.ACTION_ACL_CONNECTED -> {
@@ -175,9 +186,23 @@ object BluetoothBridgeHook {
         val mac = device.address.uppercase()
         if (activeThread?.isAlive == true && activeMac == mac) return
         stopActiveLocked("replace session")
-        val thread = ConnectionThread(ctx, device, mac, settings)
+        val token = reconnectToken.takeIf {
+            reconnectMac == mac && SystemClock.elapsedRealtime() < reconnectUntil
+        }
+        startSessionLocked(ctx, device, mac, settings, token)
+    }
+
+    private fun startSessionLocked(
+        context: Context,
+        device: BluetoothDevice,
+        mac: String,
+        settings: BridgeSettings,
+        reclaimToken: Long?,
+    ) {
+        val thread = ConnectionThread(context, device, mac, settings, reclaimToken)
         activeThread = thread
         activeMac = mac
+        lastKnownMac = mac
         thread.start()
     }
 
@@ -186,8 +211,10 @@ object BluetoothBridgeHook {
         private val device: BluetoothDevice,
         val mac: String,
         private val settings: BridgeSettings,
+        val reclaimToken: Long?,
     ) : Thread("VivoOppoBridge-RFCOMM-${device.address}") {
         @Volatile var stopped = false
+        @Volatile var everConnected = false
         val displayName: String = runCatching { device.name }.getOrNull().orEmpty()
         @Volatile private var socket: BluetoothSocket? = null
         private var finalTransport = "DISCONNECTED"
@@ -220,6 +247,7 @@ object BluetoothBridgeHook {
                     main.removeCallbacks(timeout)
                 }
                 if (stopped) return
+                everConnected = true
 
                 val output = candidate.outputStream
                 val writeLock = Any()
@@ -241,6 +269,7 @@ object BluetoothBridgeHook {
                     if (stopped || activeThread !== this) return
                     activeSession = session
                 }
+                onSessionReady(this)
                 finalTransport = "CONNECTED"
                 publish(ctx, session.snapshot(), connected = true, transport = "CONNECTED")
                 session.begin()
@@ -288,10 +317,81 @@ object BluetoothBridgeHook {
     private fun onThreadFinished(thread: ConnectionThread, context: Context, transport: String) {
         if (activeThread !== thread) return
         val mac = activeMac ?: thread.mac
+        val reclaim = thread.reclaimToken
+        val shouldRetry = !thread.everConnected && reclaim != null &&
+            reclaim == reconnectToken && reconnectMac == mac &&
+            SystemClock.elapsedRealtime() < reconnectUntil
         activeThread = null
         activeSession = null
         activeMac = null
         publish(context, null, false, transport, macOverride = mac)
+        val retryToken = if (shouldRetry) reclaim else null
+        if (retryToken != null) {
+            BridgeLog.info(TAG, "manual reconnect retry queued for $mac after $transport")
+            main.postDelayed({ retryReconnect(retryToken, mac) }, RECONNECT_RETRY_DELAY_MS)
+        }
+    }
+
+    /**
+     * Manual reclaim from ConnectCenter's Connect button. A2DP/HFP can remain connected when
+     * HeyMelody steals the private RFCOMM socket, so the normal connection broadcasts never fire.
+     * Keep a short retry window while the original observer reconnects profiles.
+     */
+    @Synchronized
+    private fun requestReconnect(mac: String): Boolean {
+        val ctx = app ?: return false
+        val settings = BridgeClient.getSettings(ctx)
+        if (!settings.enabled) return false
+        val normalized = mac.trim().uppercase()
+        if (normalized.isEmpty()) return false
+        val adapter = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+            ?: return false
+        val device = runCatching { adapter.getRemoteDevice(normalized) }.getOrNull() ?: return false
+        if (!BridgeConfig.isTargetEncoDevice(device, null, settings)) {
+            BridgeLog.warn(TAG, "manual reconnect refused: $normalized is not the configured target")
+            return false
+        }
+        val token = ++reconnectToken
+        reconnectMac = normalized
+        reconnectUntil = SystemClock.elapsedRealtime() + RECONNECT_WINDOW_MS
+        BridgeLog.info(TAG, "manual reconnect requested for $normalized")
+        stopActiveLocked("manual reconnect")
+        startSessionLocked(ctx, device, normalized, settings, token)
+        return true
+    }
+
+    @Synchronized
+    private fun retryReconnect(token: Long, mac: String) {
+        if (token != reconnectToken || reconnectMac != mac ||
+            SystemClock.elapsedRealtime() >= reconnectUntil
+        ) return
+        if (activeThread?.isAlive == true) return
+        val ctx = app ?: return
+        val settings = BridgeClient.getSettings(ctx)
+        if (!settings.enabled) return
+        val adapter = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+            ?: return
+        val device = runCatching { adapter.getRemoteDevice(mac) }.getOrNull() ?: return
+        if (!BridgeConfig.isTargetEncoDevice(device, null, settings)) return
+        BridgeLog.info(TAG, "retrying manual RFCOMM reclaim for $mac")
+        startSessionLocked(ctx, device, mac, settings, token)
+    }
+
+    @Synchronized
+    private fun onSessionReady(thread: ConnectionThread) {
+        val token = thread.reclaimToken ?: return
+        if (token == reconnectToken && reconnectMac == thread.mac) {
+            reconnectUntil = 0L
+            reconnectMac = null
+            BridgeLog.info(TAG, "manual reconnect succeeded for ${thread.mac}")
+        }
+    }
+
+    @Synchronized
+    private fun cancelReconnectWindow() {
+        reconnectToken++
+        reconnectMac = null
+        reconnectUntil = 0L
     }
 
     private fun publish(
@@ -303,6 +403,7 @@ object BluetoothBridgeHook {
     ) {
         val snap = snapshot ?: EarbudSnapshot()
         val mac = macOverride ?: activeMac ?: return
+        lastKnownMac = mac
         val name = runCatching {
             (app?.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
                 ?.adapter?.getRemoteDevice(mac)?.name
@@ -331,8 +432,6 @@ object BluetoothBridgeHook {
 
     private fun drainPendingControls(onlyId: String?) {
         val ctx = app ?: return
-        val session = activeSession ?: return
-        val mac = activeMac ?: return
         val now = System.currentTimeMillis()
         for (control in BridgeClient.takePendingControls(ctx)) {
             if (onlyId != null && control.id != onlyId) continue
@@ -340,6 +439,18 @@ object BluetoothBridgeHook {
                 BridgeClient.ackControl(ctx, control.id)
                 continue
             }
+            if (control.action == BridgeAction.RECONNECT) {
+                val target = control.mac.trim().uppercase().ifEmpty {
+                    lastKnownMac ?: BridgeClient.getState(ctx)?.mac.orEmpty()
+                }
+                if (target.isNotEmpty() && requestReconnect(target)) {
+                    BridgeClient.ackControl(ctx, control.id)
+                    BridgeLog.info(TAG, "control accepted RECONNECT target=$target")
+                }
+                continue
+            }
+            val session = activeSession ?: continue
+            val mac = activeMac ?: continue
             if (control.mac.isNotEmpty() && !control.mac.equals(mac, ignoreCase = true)) continue
             val accepted = runCatching { executeControl(session, control) }.getOrDefault(false)
             if (accepted) {
@@ -369,8 +480,11 @@ object BluetoothBridgeHook {
                 session.requestRefresh()
                 true
             }
+            BridgeAction.RECONNECT -> false
         }
     }
 
     private const val CONNECT_TIMEOUT_MS = 10_000L
+    private const val RECONNECT_WINDOW_MS = 25_000L
+    private const val RECONNECT_RETRY_DELAY_MS = 800L
 }

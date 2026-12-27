@@ -60,6 +60,20 @@ object VivoBatteryHelperBridge {
         }
         hookBefore(observer, "onServiceDispatch", String::class.java, serviceCallbackClass(loader)) { param ->
             val json = param.args.getOrNull(0) as? String ?: return@hookBefore
+            val reconnectMac = OriginConnectCenterPayloads.parseConnectDispatch(json)
+            if (reconnectMac != null) {
+                val ctx = RuntimeSupport.currentApplication() ?: return@hookBefore
+                val stored = BridgeClient.getState(ctx)
+                if (stored != null && stored.mac.equals(reconnectMac, ignoreCase = true)) {
+                    val accepted = BridgeClient.enqueueControl(
+                        ctx,
+                        BridgeControl(mac = stored.mac, action = BridgeAction.RECONNECT),
+                    )
+                    BridgeLog.info(TAG, "reconnect dispatch for $reconnectMac accepted=$accepted")
+                }
+                // Keep the original observer's connectAllEnabledProfiles()/callback running.
+                return@hookBefore
+            }
             val parsed = OriginConnectCenterPayloads.parseNoiseDispatch(json) ?: return@hookBefore
             val state = currentState(parsed.first) ?: return@hookBefore
             val ctx = RuntimeSupport.currentApplication() ?: return@hookBefore

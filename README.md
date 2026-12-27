@@ -2,8 +2,8 @@
 
 把 **OPPO Enco X3** 接入 vivo **OriginOS 连接中心** 的 LSPosed 模块：在系统蓝牙进程维护 OPPO RFCOMM 控制会话，把电量与三态降噪变成 OriginOS 原生磁贴和卡片控件。
 
-> **状态：1.4.4（实验性项目）**  
-> 已在 Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0 的 vivo 真机上验证：快捷区磁贴、左右与充电盒电量、降噪/通透/关闭三态切换及高亮同步。其他 ROM、机型、耳机固件可能使用不同的混淆类名或协议变体，请先阅读[验证边界](#验证边界与已知限制)。
+> **状态：1.4.5（实验性项目）**
+> 已在 Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0 的 vivo 真机上验证：快捷区磁贴、左右与充电盒电量、降噪/通透/关闭三态切换及高亮同步；打开欢律抢占 `079a` 后可在连接中心点击“连接”重占会话并恢复卡片。其他 ROM、机型、耳机固件可能使用不同的混淆类名或协议变体，请先阅读[验证边界](#验证边界与已知限制)。
 >
 > 本项目是非官方第三方软件，与 vivo、OPPO 无任何关联。仅面向你自己拥有且已获得调试/Root 授权的设备；修改系统进程 Hook 有导致系统功能异常的风险，请先准备回滚手段。
 
@@ -15,6 +15,7 @@
 | 左/右/盒电量与充电状态 | ✅ 真机验证 | 合并 OPPO `0x8106` 与 `0x0204` 增量电量；不存在的部件保持未知 |
 | 三态降噪切换 | ✅ 真机验证 | 降噪 / 通透 / 关闭；写入 `0x0404` 后等待 `0x8404 [00]` 与主动状态事件，再按需回读 `0x010C` |
 | 连接中心选中态同步 | ✅ 真机验证 | 根据真实设备回报更新，不把点击当成硬件成功 |
+| 欢律抢占后的控制权回收 | ✅ 真机验证 | 打开欢律导致 `EOF / ERROR` 后，在连接中心点“连接”；`RECONNECT` 控制会请求停止后台欢律并重开 `079a`，首次失败会在短窗口内重试 |
 | 配置面板与诊断日志 | ✅ | 状态查看、目标 MAC/名称匹配、手动刷新和降噪控制、最近协议日志 |
 | 空间音频 `0x0422` | 🧪 实验性 | 仅手动诊断按钮 / Spatializer Hook；未确认 Enco X3 当前固件 |
 | 游戏低延迟 `0x0403/05` | 🧪 实验性 | 参考映射与状态表读回；型号支持待单独确认 |
@@ -38,6 +39,7 @@ com.android.bluetooth
                   ├─ ControlCenterBridgeHook
                   │   ├─ r3.z：TwsControlParse.t(ControlDeviceInfo)
                   │   └─ q0 / DOConverter：降噪选项、标签与选中态
+                  ├─ RECONNECT：连接中心“连接” → 停止后台欢律 → 重开 RFCOMM
                   └─ 配置 App / 日志 / 通知
 ```
 
@@ -72,6 +74,7 @@ com.android.bluetooth
    - 确认应用显示 `桥接：已连接（CONNECTED）`。
 6. 若磁贴未立即出现，打开一次系统 **连接中心** 应用，再回到桌面下拉控制中心；绑定设备查询会触发原生磁贴与三态控件创建。
 7. 若曾覆盖安装并只重启了蓝牙进程，请重新打开一次连接中心。系统蓝牙掉电/重启后，原厂 `ConnectCenter` 需要重新收到设备绑定和首次属性上报。
+8. 打开欢律把控制会话顶掉后，连接中心会显示“未连接”。点卡片下方 **连接** 即可发起 `RECONNECT`：模块请求系统停止后台欢律，蓝牙进程关闭旧会话并在短暂重试窗口内重新占用 `079a`，随后重新绑定并恢复电量/降噪。应用页也提供“重新连接并抢回耳机控制”按钮。
 
 ## 构建
 
@@ -94,16 +97,18 @@ export ANDROID_HOME=/path/to/android-sdk
 
 ## 验证
 
-- **JVM 单元测试**：4 个测试类、34 项测试，覆盖 OPPO/vivo 帧编解码、拆包与坏包恢复、电量增量合并、降噪 ACK/事件/回读、真实 Enco X3 抓包样本、JSON 设置和 ConnectCenter 上报契约。
+- **JVM 单元测试**：4 个测试类、36 项测试，覆盖 OPPO/vivo 帧编解码、拆包与坏包恢复、电量增量合并、降噪 ACK/事件/回读、真实 Enco X3 抓包样本、JSON 设置、ConnectCenter 上报契约与 `Connect/RECONNECT` 分发。
 - **Android Lint**：0 error（保留的 warning 主要为 Xposed/反射/旧 targetSdk 提示）。
 - **APK**：1.4.4 (144)，minSdk 33，targetSdk 34，APK Signature Scheme v2 校验通过。
 - **真机**：Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0；蓝牙 `bindDevice` 成功，快捷区磁贴显示 `OPPO Enco X3` 与左右耳电量，展开显示三态降噪，三个模式写入均收到 `0x8404 [00]` 和对应的主动事件，界面高亮随真实回读更新。
+- **真机 1.4.5 抢占恢复**：先正常连接，再打开欢律 `17.6.5`；模块日志出现 `bt socket closed, read return: -1` 与 `reportDeviceStatus(false)`，卡片变“未连接”。切回连接中心点“连接”后：`reconnect dispatch accepted=true → manual reconnect requested → manual reconnect succeeded`；卡片恢复 L/R 100% 与三态按钮，随后切换降噪/通透仍持续生效。首次连接因旧会话尚未完全释放失败时，会在 800 ms 后自动重试成功。
 
 完整回归步骤、预期日志和失败排查见 [docs/DEVICE_TEST.md](docs/DEVICE_TEST.md)。
 
 ## 验证边界与已知限制
 
 - **系统版本敏感**：连接中心/蓝牙/设置都属于私有接口。目标机 OriginOS 17.0 / ConnectCenter 1.7.6.0 上验证了 `r3.z` 与 `q0` 签名，其他版本如果类名变化，Hook 会记录签名未命中而不会崩溃宿主；需要在 `ControlCenterBridgeHook.kt` 中补充版本适配。
+- **欢律协同**：重连时模块只对正在抢占控制的后台欢律做一次系统 `killBackgroundProcesses` 请求（普通 `KILL_BACKGROUND_PROCESSES` 权限），随后依赖原生 `connectAllEnabledProfiles` 与 RFCOMM 重试。实测进程号可能仍存在，但控制会话已释放，后续状态不再被覆盖；若厂商让欢律保持前台服务或更新后重新抢占，仍以连接中心点“连接”重试为准。
 - **`VivoTws` 详情页未完成本次验证**：日志显示旧 `VipcHelper.c` 签名找不到，不能把连接中心已通过理解为详情页接口全部通过。
 - **实验性能力**：`0x0422` 空间音频、`0x0403/feature 0x05` 低延迟目前只有参考映射，缺少 Enco X3 当前固件的独立字节级确认；不作为已验证卖点。
 - 不支持查找耳机、EQ、自适应/多档降噪或厂商固件升级接口；不读取 BTSnoop 或 HCI 原始音频。
@@ -120,7 +125,7 @@ app/
     ipc/        BridgeModels、BridgeProvider、BridgeClient、OriginConnectCenterPayloads
     hook/       BluetoothBridgeHook、VivoBatteryHelperBridge、ControlCenterBridgeHook 等
     ui/         MainActivity 配置与诊断界面
-  src/test/     34 项 JVM 单元测试
+  src/test/     36 项 JVM 单元测试
 docs/
   PROTOCOL.md   协议矩阵与参考依据
   DEVICE_TEST.md 真机验证与回归清单

@@ -1,6 +1,20 @@
 # 真机验证与回归清单
 
-> 2026-12-27 的 1.4.4 已在 **Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0** 的 vivo 真机上完成连接中心磁贴与三态降噪验收。本文同时作为其他版本、其他耳机固件升级后的回归清单；未执行的项目不要标记为已验证。
+> 2026-12-27 的 1.4.4 已在 **Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0** 的 vivo 真机上完成连接中心磁贴与三态降噪验收；1.4.5 完成了打开欢律抢占后的连接中心回收验证。本文同时作为其他版本、其他耳机固件升级后的回归清单；未执行的项目不要标记为已验证。
+
+## 0.0 1.4.5 欢律抢占回收验证
+
+- 场景：模块会话正常连接（`CONNECTED`），从桌面打开欢律 `17.6.5`。
+- 现象复现：`[BT] RFCOMM session failed ... IOException: bt socket closed, read return: -1`，随后 `reportDeviceStatus(false)`；模块快照为 `connected=false / transport=ERROR`，连接中心卡片显示“未连接 / 连接”。
+- 点击连接中心卡片下方 **连接** 后，预期日志顺序：
+  1. `[Provider] reconnect: requested background stop of com.heytap.headset`（best effort）
+  2. `[BT-ConnectCenter] reconnect dispatch for <MAC> accepted=true`
+  3. `[BT] manual reconnect requested for <MAC>`
+  4. 若旧会话尚未释放：`manual reconnect retry queued ... after ERROR` → `retrying manual RFCOMM reclaim`（800 ms 后）
+  5. `[BT] manual reconnect succeeded for <MAC>` → `bindDevice requested` → `OPPO RFCOMM connected`
+- 本次实测第一轮 RFCOMM 失败（`read failed, socket might closed or timeout`），重试后约 1.8 秒成功；卡片恢复 L/R 100%、盒电量和三态控件，欢律后台进程号仍可见，但随后切换降噪/通透稳定生效，未被反向覆盖。
+- 预期恢复时间：有旧会话释放延迟时约 2–5 秒；当前重试窗口 25 秒，每 800 ms 重试一次。
+- 注意：`killBackgroundProcesses` 只是对后台欢律的 best-effort 请求，不需要额外 LSPosed 作用域；不要把它写成“强制停止一定成功”。真正恢复依赖原厂 connectAllEnabledProfiles 释放会话后，模块重开 `079a`、重新 bindDevice/report 状态。
 
 ## 1. 1.4.4 已验证记录
 
@@ -50,7 +64,7 @@ apksigner verify --verbose app\build\outputs\apk\debug\app-debug.apk
 aapt dump badging app\build\outputs\apk\debug\app-debug.apk
 ```
 
-预期：34 项 JVM 测试通过，Lint 0 error，`BUILD SUCCESSFUL`，APK v2 签名 `Verifies`，包名 `dev.ecobridge.vivooppo`。`assets/xposed_init`、`xposedmodule`、`xposedscope` 与 `BridgeProvider` 应存在于 APK。
+预期：36 项 JVM 测试通过，Lint 0 error，`BUILD SUCCESSFUL`，APK v2 签名 `Verifies`，包名 `dev.ecobridge.vivooppo`。`assets/xposed_init`、`xposedmodule`、`xposedscope` 与 `BridgeProvider` 应存在于 APK。
 
 ## 4. 安装、作用域与首次连接
 
@@ -102,6 +116,7 @@ adb logcat -d -v time | Select-String 'VivoOppoBridge|LSPosed-Bridge'
 | 低延迟（实验） | `0x0403 05 <00/01>` + `0x010D` | 状态表 ID `05` 变化 | 是否支持/编码以本型号抓包为准 |
 | 蓝牙断开 / 关闭模块 | `stopActive` | 应用状态清理；无残留会话 | 查 `[BT] RFCOMM session failed` |
 | `VivoTws` 详情页 | 旧兼容 Hook | **1.4.4 尚未验证通过** | 当前目标机日志有 `VipcHelper.c signature not found` |
+| 打开欢律后再点连接中心“连接” | ConnectCenter `event=Connect` → `BridgeControl(RECONNECT)` → RFCOMM 重开 | `manual reconnect succeeded`；电量/降噪恢复，后续模式不被覆盖 | 若 25 秒窗口全失败：查看 `[BT] RFCOMM session failed` 与 `reconnect dispatch` 是否出现；再次点“连接” |
 
 ## 7. 失败时如何采集协议证据
 

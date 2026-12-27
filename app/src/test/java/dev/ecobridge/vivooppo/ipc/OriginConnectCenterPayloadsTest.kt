@@ -102,4 +102,30 @@ class OriginConnectCenterPayloadsTest {
         assertNotNull(OriginConnectCenterPayloads.batteryProperty(state))
         assertTrue(OriginConnectCenterPayloads.NOISE_SERVICE in OriginConnectCenterPayloads.NOISE_SERVICES)
     }
+
+    @Test
+    fun connectDispatchRecognizesOnlyTheCenterReconnectAction() {
+        assertEquals(
+            "AA:BB:CC:DD:EE:FF",
+            OriginConnectCenterPayloads.parseConnectDispatch(
+                """{"event":"Connect","deviceId":"aa:bb:cc:dd:ee:ff","option":"","serviceId":""}""",
+            ),
+        )
+        assertNull(OriginConnectCenterPayloads.parseConnectDispatch("""{"event":"openA2dp","deviceId":"AA"}"""))
+        assertNull(OriginConnectCenterPayloads.parseConnectDispatch("""{"event":"InvokeService","deviceId":"AA"}"""))
+        assertNull(OriginConnectCenterPayloads.parseConnectDispatch("""{"event":"Connect","deviceId":""}"""))
+        assertNull(OriginConnectCenterPayloads.parseConnectDispatch("not-json"))
+    }
+
+    @Test
+    fun reconnectControlRoundTripsWithTheTargetMac() {
+        val control = BridgeControl(mac = "AA:BB:CC:DD:EE:FF", action = BridgeAction.RECONNECT)
+        val json = control.toJson().toString()
+        assertEquals("RECONNECT", JSONObject(json).getString("action"))
+        assertEquals("AA:BB:CC:DD:EE:FF", JSONObject(json).getString("mac"))
+        val restored = parseControl(JSONObject(json))!!
+        assertEquals(control.id, restored.id)
+        assertEquals(BridgeAction.RECONNECT, restored.action)
+        assertEquals(control.mac, restored.mac)
+    }
 }

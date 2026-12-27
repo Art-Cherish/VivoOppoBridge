@@ -92,7 +92,7 @@ data class BridgeState(
     }
 }
 
-enum class BridgeAction { SET_NOISE, SET_SPATIAL, SET_GAME, REFRESH }
+enum class BridgeAction { SET_NOISE, SET_SPATIAL, SET_GAME, REFRESH, RECONNECT }
 
 data class BridgeControl(
     val id: String = java.util.UUID.randomUUID().toString(),

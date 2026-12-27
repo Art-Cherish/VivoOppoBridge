@@ -18,6 +18,10 @@ device identifiers.
   `com.android.vivo.tws*` packages. Reports that bypass this check are in scope.
 - The module is intended for devices the user owns or is authorized to debug.
   Root bypasses or system-integrity evasion are out of scope.
+- `android.permission.KILL_BACKGROUND_PROCESSES` is a normal permission used
+  only after an explicit ConnectCenter/app reconnect action, as a best-effort
+  request to stop the competing background `com.heytap.headset` process. It is
+  not used for normal battery or noise-control operations.
 - Never commit secrets, debug keystores, `local.properties`, real MACs,
   proprietary APKs, device dumps or raw personal screenshots. `.gitignore`
   excludes the common local artifacts; review `git status` before committing.

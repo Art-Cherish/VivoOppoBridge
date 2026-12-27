@@ -95,6 +95,10 @@ class MainActivity : Activity() {
             "低延迟：关" to { send(BridgeAction.SET_GAME, 0) },
             "重新查询" to { send(BridgeAction.REFRESH, 0) },
         ))
+        container.addView(Button(this).apply {
+            text = "重新连接并抢回耳机控制"
+            setOnClickListener { send(BridgeAction.RECONNECT, 0) }
+        }, fullWidth(top = 12))
 
         container.addView(section("目标与作用域"))
         container.addView(body("目标 MAC（留空按名称匹配）："))
@@ -163,7 +167,11 @@ class MainActivity : Activity() {
 
     private fun send(action: BridgeAction, value: Int) {
         val state = currentState
-        if (state == null || !state.connected) {
+        if (state == null || state.mac.isBlank()) {
+            Toast.makeText(this, "尚无目标耳机；请先连接一次 OPPO Enco X3", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (action != BridgeAction.RECONNECT && !state.connected) {
             Toast.makeText(this, "蓝牙桥当前未连接；请确认耳机已连接且作用域已启用", Toast.LENGTH_SHORT).show()
             return
         }
@@ -173,7 +181,10 @@ class MainActivity : Activity() {
         )
         Toast.makeText(
             this,
-            if (accepted) "已排队：${action.name}，等待耳机状态回读" else "控制未接受",
+            if (accepted) {
+                if (action == BridgeAction.RECONNECT) "已请求重新占用耳机控制通道"
+                else "已排队：${action.name}，等待耳机状态回读"
+            } else "控制未接受",
             Toast.LENGTH_SHORT,
         ).show()
     }

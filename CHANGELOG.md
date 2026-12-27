@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.4.5 — 2026-12-27
+
+### Added
+
+- Reclaim control after HeyMelody steals the OPPO RFCOMM channel: hook the
+  ConnectCenter `event="Connect"` dispatch and enqueue a `RECONNECT` control.
+- `BluetoothBridgeHook` now performs a manual reclaim window (25 s) with
+  800 ms retries, restarts the RFCOMM session even though A2DP/HFP stayed
+  connected, and re-binds/reports the device after recovery.
+- Provider requests a best-effort stop of the background HeyMelody process
+  (`android.permission.KILL_BACKGROUND_PROCESSES`, normal permission) only
+  when the user explicitly reconnects. No extra LSPosed scope required.
+- Config app adds a manual **重新连接并抢回耳机控制** button.
+
+### Verified
+
+- On the vivo Android 17 / OriginOS 17.0 validation device, opening HeyMelody
+  17.6.5 produced `bt socket closed` and `reportDeviceStatus(false)`.
+- Tapping **连接** in ConnectCenter produced `reconnect dispatch accepted`,
+  `manual reconnect requested`, one failed attempt, then
+  `manual reconnect succeeded` on the 800 ms retry; battery, three controls,
+  quick tile and subsequent mode changes remained restored.
+- 36 JVM unit tests, 0 failures; Android Lint 0 errors.
+
 ## 1.4.4 — 2026-12-27
 
 ### Fixed

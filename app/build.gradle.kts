@@ -11,8 +11,8 @@ android {
         applicationId = "dev.ecobridge.vivooppo"
         minSdk = 33
         targetSdk = 34
-        versionCode = 144
-        versionName = "1.4.4"
+        versionCode = 146
+        versionName = "1.4.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -11,9 +11,12 @@ android {
         applicationId = "dev.ecobridge.vivooppo"
         minSdk = 33
         targetSdk = 34
-        versionCode = 146
-        versionName = "1.4.5"
+        versionCode = 152
+        versionName = "1.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildFeatures {
@@ -62,6 +65,10 @@ android {
 dependencies {
     // Classic Xposed API 82 (compatible with LSPosed 1.9.x and LSPosed 2.x). Bundled locally for offline builds.
     compileOnly(files("libs/api-82.jar"))
+    val filament = "1.74.0"
+    implementation("com.google.android.filament:filament-android:$filament")
+    implementation("com.google.android.filament:gltfio-android:$filament")
+    implementation("com.google.android.filament:filament-utils-android:$filament")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
 }

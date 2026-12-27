@@ -2,7 +2,7 @@
 
 把 **OPPO Enco X3** 接入 vivo **OriginOS 连接中心** 的 LSPosed 模块：在系统蓝牙进程维护 OPPO RFCOMM 控制会话，把电量与三态降噪变成 OriginOS 原生磁贴和卡片控件。
 
-> **状态：1.4.5（实验性项目）**
+> **状态：1.5.0（实验性项目）**
 > 已在 Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0 的 vivo 真机上验证：快捷区磁贴、左右与充电盒电量、降噪/通透/关闭三态切换及高亮同步；打开欢律抢占 `079a` 后可在连接中心点击“连接”重占会话并恢复卡片。其他 ROM、机型、耳机固件可能使用不同的混淆类名或协议变体，请先阅读[验证边界](#验证边界与已知限制)。
 >
 > 本项目是非官方第三方软件，与 vivo、OPPO 无任何关联。仅面向你自己拥有且已获得调试/Root 授权的设备；修改系统进程 Hook 有导致系统功能异常的风险，请先准备回滚手段。
@@ -16,7 +16,9 @@
 | 三态降噪切换 | ✅ 真机验证 | 降噪 / 通透 / 关闭；写入 `0x0404` 后等待 `0x8404 [00]` 与主动状态事件，再按需回读 `0x010C` |
 | 连接中心选中态同步 | ✅ 真机验证 | 根据真实设备回报更新，不把点击当成硬件成功 |
 | 欢律抢占后的控制权回收 | ✅ 真机验证 | 打开欢律导致 `EOF / ERROR` 后，在连接中心点“连接”；`RECONNECT` 控制会请求停止后台欢律并重开 `079a`，首次失败会在短窗口内重试 |
-| 配置面板与诊断日志 | ✅ | 状态查看、目标 MAC/名称匹配、手动刷新和降噪控制、最近协议日志 |
+| 配置面板与诊断日志 | ✅ | 状态查看、目标 MAC/名称匹配、手动刷新和降噪控制、最近协议日志、连接弹窗即时开关 |
+| 连接弹窗与本地素材 | ✅ 真机验证 | 半透明底部卡片（可选悬浮窗 + 通知降级）、AGSL 兜底；支持在应用私有目录导入图片/动图、MP4/WebM 视频及 JSON 分段配置 |
+| 本地 3D 模型渲染（Filament） | ✅ 真机验证 | 基于 `pzcn/OPods`（GPL-3.0-only）与 Google Filament `1.74.0` 透明渲染用户自备 `.glb` / `.vfxms` 模型，支持自动旋转与拖动环视（仓库与 APK 不内置任何厂商资产） |
 | 空间音频 `0x0422` | 🧪 实验性 | 仅手动诊断按钮 / Spatializer Hook；未确认 Enco X3 当前固件 |
 | 游戏低延迟 `0x0403/05` | 🧪 实验性 | 参考映射与状态表读回；型号支持待单独确认 |
 | `VivoTws` 详情页接口 | ⚠️ 未完成 | 旧版兼容 Hook 在新款 OriginOS 上签名不匹配，不在 1.4.4 已验证范围 |
@@ -54,13 +56,13 @@ com.android.bluetooth
 - 已安装并激活的 **LSPosed**（模块使用经典 Xposed API 82，支持 LSPosed 1.9/2.x 加载器）。
 - **Root**（仅用于安装并启用 LSPosed 及重启目标进程；模块本身不写 `/system`）。
 - OPPO Enco X3 已在系统蓝牙中配对并连接。
-- 源码构建：JDK 17、Android SDK Platform 35、Build Tools 35；仓库自带 Gradle Wrapper 8.14.7。
+- 源码构建：JDK 17、Android SDK Platform 35、Build Tools 35；仓库自带 Gradle Wrapper 8.14.7；1.5.0 起依赖 Google Filament `1.74.0`（`arm64-v8a`，`android.useAndroidX=true`）。
 
 > 这是需要 Root/LSPosed 的模块，不是普通应用，不能直接安装后独立运行。
 
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/Art-Cherish/VivoOppoBridge/releases) 下载 `app-debug.apk`（1.4.4）。
+1. 从 [GitHub Releases](https://github.com/Art-Cherish/VivoOppoBridge/releases) 或 CI Artifacts 下载 `app-debug.apk`（1.5.0）。
 2. 安装：`adb install -r app-debug.apk`。若旧版签名不同，先备份必要配置再卸载旧版。
 3. 打开 LSPosed，启用 **VivoOppoBridge**，勾选以下四个作用域：
    - `com.android.bluetooth`
@@ -97,10 +99,11 @@ export ANDROID_HOME=/path/to/android-sdk
 
 ## 验证
 
-- **JVM 单元测试**：4 个测试类、36 项测试，覆盖 OPPO/vivo 帧编解码、拆包与坏包恢复、电量增量合并、降噪 ACK/事件/回读、真实 Enco X3 抓包样本、JSON 设置、ConnectCenter 上报契约与 `Connect/RECONNECT` 分发。
+- **JVM 单元测试**：7 个测试类、53 项测试，覆盖 OPPO/vivo 帧编解码、拆包与坏包恢复、电量增量合并、降噪 ACK/事件/回读、真实 Enco X3 抓包样本、JSON 设置、ConnectCenter 上报契约、`Connect/RECONNECT` 分发、连接弹窗策略、视频分段 JSON 配置及 `.glb`/`.vfxms` 容器校验。
 - **Android Lint**：0 error（保留的 warning 主要为 Xposed/反射/旧 targetSdk 提示）。
-- **APK**：1.4.4 (144)，minSdk 33，targetSdk 34，APK Signature Scheme v2 校验通过。
+- **APK**：1.5.0 (152)，minSdk 33，targetSdk 34，仅打包 `arm64-v8a`（含 Filament `1.74.0` 原生库），APK Signature Scheme v2 校验通过。
 - **真机**：Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0；蓝牙 `bindDevice` 成功，快捷区磁贴显示 `OPPO Enco X3` 与左右耳电量，展开显示三态降噪，三个模式写入均收到 `0x8404 [00]` 和对应的主动事件，界面高亮随真实回读更新。
+- **真机 1.5.0 弹窗与 3D**：连接弹窗开关实时落盘并取消待触发弹窗；视频/JSON 配置入口与本地 `.glb`/`.vfxms` Filament GPU 透明渲染、自动旋转及触摸拖转均在真机验证通过。
 - **真机 1.4.5 抢占恢复**：先正常连接，再打开欢律 `17.6.5`；模块日志出现 `bt socket closed, read return: -1` 与 `reportDeviceStatus(false)`，卡片变“未连接”。切回连接中心点“连接”后：`reconnect dispatch accepted=true → manual reconnect requested → manual reconnect succeeded`；卡片恢复 L/R 100% 与三态按钮，随后切换降噪/通透仍持续生效。首次连接因旧会话尚未完全释放失败时，会在 800 ms 后自动重试成功。
 
 完整回归步骤、预期日志和失败排查见 [docs/DEVICE_TEST.md](docs/DEVICE_TEST.md)。
@@ -124,8 +127,8 @@ app/
     protocol/   GaiaOppoCodec、StreamDecoders、BridgeSession
     ipc/        BridgeModels、BridgeProvider、BridgeClient、OriginConnectCenterPayloads
     hook/       BluetoothBridgeHook、VivoBatteryHelperBridge、ControlCenterBridgeHook 等
-    ui/         MainActivity 配置与诊断界面
-  src/test/     36 项 JVM 单元测试
+    ui/         MainActivity 配置界面、连接弹窗、本地素材/视频配置与 Filament 3D 渲染
+  src/test/     53 项 JVM 单元测试
 docs/
   PROTOCOL.md   协议矩阵与参考依据
   DEVICE_TEST.md 真机验证与回归清单
@@ -140,6 +143,8 @@ docs/
 - [silverpoetry/HyperEars](https://github.com/silverpoetry/HyperEars)：OPPO Enco 协议边界、vivo 协议记录、模块分层架构；
 - [Syuuieo/OriginPods](https://github.com/Syuuieo/OriginPods)：OriginOS 6/7 的 ConnectCenter/TWS 接口与 Hook 思路（GPL-3.0）；
 - [lingyired/status-trio](https://github.com/lingyired/status-trio) 的 2026-11-11 OPPO Enco X3 聆听模式实测记录：产品 ID、写入掩码与子索引归一；
+- [pzcn/OPods](https://github.com/pzcn/OPods)（GPL-3.0-only）：本地 `.glb` / `.vfxms` 3D 模型容器校验、Filament 透明渲染与手势交互组件参考/移植；
+- [Google Filament](https://github.com/google/filament) `1.74.0`（Apache-2.0）；
 - Xposed API 82（Apache-2.0）及 LSPosed 社区。
 
 贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；安全与隐私问题请按 [SECURITY.md](SECURITY.md) 处理。提交日志、btsnoop 或截图前请移除蓝牙 MAC、设备序列号、账号和位置等隐私。

@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.5.0 — 2026-12-27
+
+### Added
+
+- **Connection popup dialog**: translucent bottom-sheet `ConnectionPopupActivity`
+  (`singleInstance`, optional `SYSTEM_ALERT_WINDOW` with `POST_NOTIFICATIONS`
+  fallback), `ConnectionPopupController`, `ConnectionPopupPolicy`, and built-in
+  `AgslTurntableView` fallback.
+- **Instant-save popup toggle**: prominent top switch in `MainActivity` saves
+  `connectionPopupEnabled` immediately via `BridgeProvider` and cancels any
+  pending delayed popup when disabled.
+- **App-private hero media import** (`PopupHeroMediaStore` + `SlotMediaView`):
+  independent `FULL`, `EARBUDS`, and `CASE` slots stored strictly under
+  `filesDir` (PNG / WebP / GIF up to 12 MB; MP4 / WebM / 3D models up to 24 MB).
+  No proprietary product assets are bundled in the repository or APK.
+- **Segmented video & JSON config** (`PopupVideoConfig`): imports flat or
+  HeyMelody-compatible JSON configs (up to 256 KB) supporting `startTime`,
+  `loopTime`, `endTime`, `autoCrop`, background color override, silent no-focus
+  audio, and lifecycle pause/resume recovery.
+- **Google Filament `1.74.0` 3D renderer** (`PopupModelDocument`,
+  `PopupFilamentModel`, `PopupModelTextureView`), adapted from `pzcn/OPods`
+  (`GPL-3.0-only`), validating and transparently rendering self-contained local
+  `.glb` / `.vfxms` 3D models with auto-spin and touch-orbit.
+- Enabled `android.useAndroidX=true` and `abiFilters += "arm64-v8a"` for Filament
+  `1.74.0`. Updated `THIRD_PARTY_NOTICES.md`.
+
+### Verified
+
+- Verified on vivo Android 17 / OriginOS 17.0: popup toggle persistence,
+  preview sheet, config slot picker dialog, and real-device Filament GPU
+  rendering (transparent overlay, auto-spin, drag-orbit, zero Filament/gltfio
+  or crash errors).
+- 53 JVM unit tests, 0 failures; Android Lint 0 errors; debug APK built cleanly
+  with `arm64-v8a` Filament native libraries.
+
 ## 1.4.5 — 2026-12-27
 
 ### Added

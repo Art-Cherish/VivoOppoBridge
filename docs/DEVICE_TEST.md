@@ -12,8 +12,8 @@
   3. `[BT] manual reconnect requested for <MAC>`
   4. 若旧会话尚未释放：`manual reconnect retry queued ... after ERROR` → `retrying manual RFCOMM reclaim`（800 ms 后）
   5. `[BT] manual reconnect succeeded for <MAC>` → `bindDevice requested` → `OPPO RFCOMM connected`
-- 本次实测第一轮 RFCOMM 失败（`read failed, socket might closed or timeout`），重试后约 1.8 秒成功；卡片恢复 L/R 100%、盒电量和三态控件，欢律后台进程号仍可见，但随后切换降噪/通透稳定生效，未被反向覆盖。
-- 预期恢复时间：有旧会话释放延迟时约 2–5 秒；当前重试窗口 25 秒，每 800 ms 重试一次。
+- 本次实测第一轮 RFCOMM 失败（`read failed, socket might closed or timeout`），800 ms 后重试，两次完整操作分别在约 1.1 秒与 2.2 秒恢复；卡片恢复 L/R 100%、盒电量和三态控件，欢律后台进程号仍可见，但随后切换降噪/通透稳定生效，未被反向覆盖。
+- 预期恢复时间：通常约 1–2 秒，取决于旧会话释放时机；当前重试窗口 25 秒，每 800 ms 重试一次。
 - 注意：`killBackgroundProcesses` 只是对后台欢律的 best-effort 请求，不需要额外 LSPosed 作用域；不要把它写成“强制停止一定成功”。真正恢复依赖原厂 connectAllEnabledProfiles 释放会话后，模块重开 `079a`、重新 bindDevice/report 状态。
 
 ## 1. 1.4.4 已验证记录

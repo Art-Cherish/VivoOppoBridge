@@ -1,0 +1,48 @@
+name: Bug report / compatibility report
+description: Report a reproducible issue without sharing personal data
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove Bluetooth MACs, serial numbers, account names and notifications from logs/screenshots first.
+        Never upload proprietary system APKs or raw device dumps.
+  - type: input
+    id: module
+    attributes:
+      label: VivoOppoBridge version
+      placeholder: 1.4.4 (144)
+    validations:
+      required: true
+  - type: input
+    id: rom
+    attributes:
+      label: Android / OriginOS / ConnectCenter version
+      placeholder: Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0
+    validations:
+      required: true
+  - type: input
+    id: headset
+    attributes:
+      label: Headset and firmware
+      placeholder: OPPO Enco X3, firmware if known
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual result
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized diagnostics
+      description: Relevant lines from the app's Recent logs, plus LSPosed logs for signature failures. Replace MAC addresses.
+      render: text

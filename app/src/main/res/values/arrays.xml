@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- LSPosed 推荐作用域 -->
+    <string-array name="xposed_scope">
+        <item>com.android.bluetooth</item>
+        <item>com.vivo.connbase.connectcenter</item>
+        <item>com.android.vivo.tws.vivotws</item>
+        <item>com.android.settings</item>
+    </string-array>
+</resources>

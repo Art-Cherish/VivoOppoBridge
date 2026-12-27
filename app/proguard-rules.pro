@@ -1,0 +1,4 @@
+-keep class de.robv.android.xposed.** { *; }
+-keep interface de.robv.android.xposed.** { *; }
+-keep class dev.ecobridge.vivooppo.** { *; }
+-dontwarn de.robv.android.xposed.**

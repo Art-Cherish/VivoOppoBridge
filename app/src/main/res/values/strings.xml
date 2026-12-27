@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VivoOppoBridge (Enco X3)</string>
+    <string name="xposed_description">通过蓝牙进程的 OPPO RFCOMM 会话，将 Enco X3 电量、降噪和设置接口接入 OriginOS 连接中心与 vivo TWS 详情页</string>
+</resources>

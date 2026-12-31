@@ -2,7 +2,7 @@
 
 把 **OPPO Enco X3** 接入 vivo **OriginOS 连接中心** 的 LSPosed 模块：在系统蓝牙进程维护 OPPO RFCOMM 控制会话，把电量与三态降噪变成 OriginOS 原生磁贴和卡片控件。
 
-> **状态：1.5.1（实验性项目）**
+> **状态：1.6.0（实验性项目）**
 > 已在 Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0 的 vivo 真机上验证：快捷区磁贴、左右与充电盒电量、降噪/通透/关闭三态切换及高亮同步；打开欢律抢占 `079a` 后可在连接中心点击“连接”重占会话并恢复卡片。其他 ROM、机型、耳机固件可能使用不同的混淆类名或协议变体，请先阅读[验证边界](#验证边界与已知限制)。
 >
 > 本项目是非官方第三方软件，与 vivo、OPPO 无任何关联。仅面向你自己拥有且已获得调试/Root 授权的设备；修改系统进程 Hook 有导致系统功能异常的风险，请先准备回滚手段。
@@ -62,7 +62,7 @@ com.android.bluetooth
 
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/Art-Cherish/VivoOppoBridge/releases) 或 CI Artifacts 下载 `app-debug.apk`（1.5.1）。
+1. 从 [GitHub Releases](https://github.com/Art-Cherish/VivoOppoBridge/releases) 下载 `app-debug.apk` 或 `app-release.apk`（1.6.0）。两个 APK 均不包含任何厂商官方 3D 模型、视频或渲染图。
 2. 安装：`adb install -r app-debug.apk`。若旧版签名不同，先备份必要配置再卸载旧版。
 3. 打开 LSPosed，启用 **VivoOppoBridge**，勾选以下四个作用域：
    - `com.android.bluetooth`
@@ -99,9 +99,10 @@ export ANDROID_HOME=/path/to/android-sdk
 
 ## 验证
 
-- **JVM 单元测试**：8 个测试类、56 项测试，覆盖 OPPO/vivo 帧编解码、拆包与坏包恢复、电量增量合并、降噪 ACK/事件/回读、真实 Enco X3 抓包样本、JSON 设置、ConnectCenter 上报契约、`Connect/RECONNECT` 分发、连接弹窗策略、视频分段 JSON 配置、`.glb`/`.vfxms` 容器校验及 A2DP/HFP 断开状态匹配。
-- **Android Lint**：0 error（保留的 warning 主要为 Xposed/反射/旧 targetSdk 提示）。
-- **APK**：1.5.1 (153)，minSdk 33，targetSdk 34，仅打包 `arm64-v8a`（含 Filament `1.74.0` 原生库），APK Signature Scheme v2 校验通过。
+- **JVM 单元测试**：12 个测试类、68 项测试，覆盖 OPPO/vivo 帧编解码、拆包与坏包恢复、电量增量合并、降噪 ACK/事件/回读、真实 Enco X3 抓包样本、JSON 设置、ConnectCenter 上报契约、`Connect/RECONNECT` 分发、连接弹窗策略、视频分段 JSON 配置、`.glb`/`.vfxms` 容器校验、A2DP/HFP 断开状态匹配、UI 格式化/日志精简、媒体分类、预设隔离与视频裁剪矩阵。
+- **Android Lint**：0 error（29 warnings，主要为 Xposed/反射/旧 targetSdk 提示）。
+- **APK**：1.6.0 (160)，minSdk 33，targetSdk 34，仅打包 `arm64-v8a`（含 Filament `1.74.0` 原生库），提供 `app-debug.apk` 与 `app-release.apk`（个人自用构建，使用 Android Debug 证书签名，APK Signature Scheme v2 校验通过；不内置任何官方模型/视频/图片）。
+- **真机 1.6.0 UI 重构**：单标题卡片化主界面、浅色状态栏对比度、简洁单行关键事件日志、自适应矢量图标、三套隔离预设（`1 模型` / `2 图片` / `3 视频`）与 `autoCrop` 视频居中缩放均已在 vivo Android 17 / OriginOS 17.0 真机验证通过。
 - **真机 1.5.1 断链状态同步**：已验证进程重启残留清理、关闭蓝牙后连接中心清空、重开蓝牙恢复、蓝牙保持开启时入仓 RFCOMM/ACL 断开即时上报离线（含 `hadRecord=false` 场景），以及手动关盖切换其他蓝牙设备。
 - **真机**：Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0；蓝牙 `bindDevice` 成功，快捷区磁贴显示 `OPPO Enco X3` 与左右耳电量，展开显示三态降噪，三个模式写入均收到 `0x8404 [00]` 和对应的主动事件，界面高亮随真实回读更新。
 - **真机 1.5.0 弹窗与 3D**：连接弹窗开关实时落盘并取消待触发弹窗；视频/JSON 配置入口与本地 `.glb`/`.vfxms` Filament GPU 透明渲染、自动旋转及触摸拖转均在真机验证通过。

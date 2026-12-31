@@ -70,14 +70,17 @@ object GaiaOppoCodec {
     const val OPPO_CMD_ACTIVE_REPORT = 0x0204
     const val OPPO_CMD_NOTIFY_SUBSCRIBE = 0x0205
     const val OPPO_CMD_GAME_MODE_SET = 0x0403
+    const val OPPO_CMD_GAME_MODE_SET_ACK = 0x8403
     const val OPPO_CMD_ANC_SET = 0x0404
     const val OPPO_CMD_ANC_SET_ACK = 0x8404
     const val OPPO_CMD_SPATIAL_SET = 0x0422
+    const val OPPO_CMD_SPATIAL_SET_ACK = 0x8422
     const val OPPO_CMD_SPATIAL_NOTIFY = 0x0510
 
     const val OPPO_FEATURE_IN_EAR = 0x04
     const val OPPO_FEATURE_GAME_MODE = 0x05
     const val OPPO_FEATURE_DUAL_CONN = 0x11
+    const val OPPO_FEATURE_HI_RES = 0x18
     const val OPPO_FEATURE_WIND_NOISE = 0x1A
     const val OPPO_BATCH_QUERY_PAYLOAD_SIZE = 4
 
@@ -361,6 +364,10 @@ object GaiaOppoCodec {
 
     fun buildOppoGameModeSet(enabled: Boolean): ByteArray =
         buildOppoFeatureSet(OPPO_FEATURE_GAME_MODE, enabled)
+
+    /** HeyMelody HiQualityAudioItem.setHiResSoundEnable -> 0x0403 [0x18, 0x00/0x01]. */
+    fun buildOppoHiResSet(enabled: Boolean): ByteArray =
+        buildOppoFeatureSet(OPPO_FEATURE_HI_RES, enabled)
 
     /**
      * Enco X3 spatial audio extension. These bytes come from the existing project's reference

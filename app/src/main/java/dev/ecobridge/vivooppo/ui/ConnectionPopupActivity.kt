@@ -1,5 +1,6 @@
 package dev.ecobridge.vivooppo.ui
 
+import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
@@ -18,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
@@ -47,17 +49,22 @@ class ConnectionPopupActivity : Activity() {
     private var dismissing = false
     private var launchToken = 0L
     private var turntableAnimator: ValueAnimator? = null
+    private var budsFloatAnimator: ObjectAnimator? = null
     private var useEarbudsTurntable = false
     private var useCaseTurntable = false
+    private var animateEarbudsFloat = false
+    private var lastBudsOnly: Boolean? = null
 
     private lateinit var scrimView: View
     private lateinit var cardView: LinearLayout
     private lateinit var fullMediaView: SlotMediaView
+    private lateinit var rightSlotHolder: FrameLayout
     private lateinit var earbudsMediaView: SlotMediaView
     private lateinit var caseMediaView: SlotMediaView
     private lateinit var earbudsTurntable: AgslTurntableView
     private lateinit var caseTurntable: AgslTurntableView
     private lateinit var heroBinder: PopupHeroBinder
+    private lateinit var caseBatteryGroup: FrameLayout
     private lateinit var leftBattery: HorizontalBatteryView
     private lateinit var rightBattery: HorizontalBatteryView
     private lateinit var caseBattery: HorizontalBatteryView
@@ -93,7 +100,9 @@ class ConnectionPopupActivity : Activity() {
             return
         }
         ConnectionPopupController.onPopupActivityVisible(launchToken)
-        applyHeroBindResult(heroBinder.bind(darkMode))
+        val budsOnly = ConnectionPopupPolicy.shouldShowEarbudsOnly(initial)
+        lastBudsOnly = budsOnly
+        applyHeroBindResult(heroBinder.bind(darkMode, budsOnly))
         bindState(initial)
         playEntrance()
         startAnimationsIfNeeded()
@@ -112,7 +121,9 @@ class ConnectionPopupActivity : Activity() {
             return
         }
         ConnectionPopupController.onPopupActivityVisible(launchToken)
-        applyHeroBindResult(heroBinder.bind(darkMode))
+        val budsOnly = ConnectionPopupPolicy.shouldShowEarbudsOnly(initial)
+        lastBudsOnly = budsOnly
+        applyHeroBindResult(heroBinder.bind(darkMode, budsOnly))
         bindState(initial)
         playEntrance()
         startAnimationsIfNeeded()
@@ -141,6 +152,7 @@ class ConnectionPopupActivity : Activity() {
         main.removeCallbacks(livePollRunnable)
         cancelCardAnimations()
         stopTurntable()
+        stopBudsFloat()
         if (::fullMediaView.isInitialized) fullMediaView.release()
         if (::earbudsMediaView.isInitialized) earbudsMediaView.release()
         if (::caseMediaView.isInitialized) caseMediaView.release()
@@ -268,7 +280,7 @@ class ConnectionPopupActivity : Activity() {
         leftSlotHolder.addView(earbudsTurntable, matchParent())
         leftSlotHolder.addView(earbudsMediaView, matchParent())
 
-        val rightSlotHolder = FrameLayout(this)
+        val rightSlotHolder = FrameLayout(this).also { this.rightSlotHolder = it }
         caseTurntable = AgslTurntableView(this, initialMode = AgslTurntableView.Mode.CASE).apply {
             setDarkMode(darkMode)
         }
@@ -291,6 +303,7 @@ class ConnectionPopupActivity : Activity() {
             context = this,
             fullMediaView = fullMediaView,
             dualRow = dualRow,
+            rightSlotHolder = rightSlotHolder,
             earbudsMediaView = earbudsMediaView,
             caseMediaView = caseMediaView,
             earbudsTurntable = earbudsTurntable,
@@ -348,7 +361,7 @@ class ConnectionPopupActivity : Activity() {
         budsBatteryGroup.addView(leftBattery, LinearLayout.LayoutParams(bw, bh).apply { marginEnd = dp(UiTokens.SpacingDp.MD) })
         budsBatteryGroup.addView(rightBattery, LinearLayout.LayoutParams(bw, bh).apply { marginStart = dp(UiTokens.SpacingDp.MD) })
 
-        val caseBatteryGroup = FrameLayout(this)
+        caseBatteryGroup = FrameLayout(this)
         caseBattery = HorizontalBatteryView(this).apply { setDarkMode(darkMode) }
         caseBatteryGroup.addView(caseBattery, FrameLayout.LayoutParams(bw, bh, Gravity.CENTER))
 
@@ -392,6 +405,8 @@ class ConnectionPopupActivity : Activity() {
     private fun applyHeroBindResult(result: PopupHeroBinder.Result) {
         useEarbudsTurntable = result.useEarbudsTurntable
         useCaseTurntable = result.useCaseTurntable
+        animateEarbudsFloat = result.animateEarbudsFloat
+        if (!animateEarbudsFloat) stopBudsFloat()
         applyCardBackground(result.customCardBgColor ?: palette.cardBg)
     }
 
@@ -416,6 +431,12 @@ class ConnectionPopupActivity : Activity() {
         earbudsMediaView.takeIf { it.visibility == View.VISIBLE }?.resume()
         caseMediaView.takeIf { it.visibility == View.VISIBLE }?.resume()
 
+        if (animateEarbudsFloat && earbudsMediaView.visibility == View.VISIBLE) {
+            startBudsFloat()
+        } else {
+            stopBudsFloat()
+        }
+
         if (!useEarbudsTurntable && !useCaseTurntable) {
             stopTurntable()
             return
@@ -438,9 +459,42 @@ class ConnectionPopupActivity : Activity() {
 
     private fun pauseAnimations() {
         stopTurntable()
+        stopBudsFloat()
         fullMediaView.pause()
         earbudsMediaView.pause()
         caseMediaView.pause()
+    }
+
+    private fun startBudsFloat() {
+        if (budsFloatAnimator?.isRunning == true) return
+        stopBudsFloat()
+        val amp = UiTokens.dpFloat(this, 4.5f)
+        earbudsMediaView.scaleX = 0.94f
+        earbudsMediaView.scaleY = 0.94f
+        earbudsMediaView.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(420L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+        budsFloatAnimator = ObjectAnimator.ofFloat(earbudsMediaView, View.TRANSLATION_Y, -amp, amp).apply {
+            duration = 1_800L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+    }
+
+    private fun stopBudsFloat() {
+        budsFloatAnimator?.cancel()
+        budsFloatAnimator = null
+        if (::earbudsMediaView.isInitialized) {
+            earbudsMediaView.animate().cancel()
+            earbudsMediaView.translationY = 0f
+            earbudsMediaView.scaleX = 1f
+            earbudsMediaView.scaleY = 1f
+        }
     }
 
     private fun stopTurntable() {
@@ -454,6 +508,13 @@ class ConnectionPopupActivity : Activity() {
             getString(R.string.popup_connected_preview_title, name)
         } else {
             getString(R.string.popup_connected_title, name)
+        }
+        val budsOnly = ConnectionPopupPolicy.shouldShowEarbudsOnly(state)
+        caseBatteryGroup.visibility = if (budsOnly) View.GONE else View.VISIBLE
+        if (lastBudsOnly != budsOnly) {
+            lastBudsOnly = budsOnly
+            applyHeroBindResult(heroBinder.bind(darkMode, budsOnly))
+            startAnimationsIfNeeded()
         }
         leftBattery.setBattery(state.leftBattery, state.chargingFlags and 0x01 != 0)
         rightBattery.setBattery(state.rightBattery, state.chargingFlags and 0x02 != 0)

@@ -4,8 +4,11 @@ import android.content.Context
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import dev.ecobridge.vivooppo.ipc.BridgeAction
 import dev.ecobridge.vivooppo.ipc.BridgeClient
+import dev.ecobridge.vivooppo.ipc.BridgeControl
 import dev.ecobridge.vivooppo.ipc.BridgeState
+import dev.ecobridge.vivooppo.ipc.OriginConnectCenterPayloads
 import dev.ecobridge.vivooppo.protocol.NoiseMode
 import java.lang.ref.WeakReference
 
@@ -28,6 +31,87 @@ object ControlCenterBridgeHook {
         hookControlParse(lpparam.classLoader)
         hookOptionConverter(lpparam.classLoader)
         hookOptionControlManager(lpparam.classLoader)
+        hookFindServiceDispatch(lpparam.classLoader)
+        hookFindUsingState(lpparam.classLoader)
+    }
+
+    /**
+     * For secondaryType != 0 headsets, TwsDeviceCardView.setDataInnerFinish overwrites
+     * mIsFinding (from TwsInfo.isRinging) with BaseDeviceCardView.m("vdfs_find_earphone"),
+     * which only checks VServiceCap.usingState == 3 and stays false for our host-side ringer.
+     * Return TwsInfo.isRinging() for our connected headset so start/stop and 60s auto-stop stay synced.
+     */
+    private fun hookFindUsingState(loader: ClassLoader) {
+        runCatching {
+            val cardClass = loader.loadClass("com.vivo.connect.center.view.BaseDeviceCardView")
+            val method = cardClass.getDeclaredMethod("m", String::class.java)
+                .apply { isAccessible = true }
+            XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val serviceId = param.args.firstOrNull() as? String ?: return
+                    if (serviceId != OriginConnectCenterPayloads.FIND_SERVICE) return
+                    val card = param.thisObject ?: return
+                    val device = readField(card, "I") ?: return
+                    val mac = invoke(device, "getId") as? String ?: return
+                    if (currentState(mac) == null) return
+                    val twsInfo = invoke(device, "getTwsInfo") ?: return
+                    val ringing = invoke(twsInfo, "isRinging") as? Boolean ?: return
+                    param.result = ringing
+                }
+            })
+            BridgeLog.info(TAG, "hooked BaseDeviceCardView.m for find earphone state")
+        }.onFailure { BridgeLog.warn(TAG, "BaseDeviceCardView.m unavailable", it) }
+    }
+
+    /**
+     * For non-vivo headsets (secondaryType != 0), TwsDeviceCardView.r0 sends vdfs_find_earphone
+     * via event="InvokeToPackage" to com.vivo.findphone instead of Bluetooth's ConnectCenterObserver.
+     * Intercept that dispatch here and forward it to the Bluetooth-owned FindEarphoneRinger.
+     */
+    private fun hookFindServiceDispatch(loader: ClassLoader) {
+        runCatching {
+            val callbackClass = loader.loadClass("com.vivo.cowork.callback.IResultCallback")
+            var hooked = 0
+            for (managerName in listOf(
+                "com.vivo.connect.center.control.u",
+                "com.vivo.connect.center.control.t",
+            )) {
+                val manager = runCatching { loader.loadClass(managerName) }.getOrNull() ?: continue
+                val method = runCatching {
+                    manager.getDeclaredMethod("h", String::class.java, callbackClass)
+                        .apply { isAccessible = true }
+                }.getOrNull() ?: continue
+                XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val json = param.args.getOrNull(0) as? String ?: return
+                        val (mac, start) = OriginConnectCenterPayloads.parseFindDispatch(json) ?: return
+                        val state = currentState(mac) ?: return
+                        val ctx = RuntimeSupport.currentApplication() ?: return
+                        val accepted = BridgeClient.enqueueControl(
+                            ctx,
+                            BridgeControl(
+                                mac = state.mac,
+                                action = BridgeAction.FIND_EARPHONE,
+                                value = if (start) 1 else 0,
+                            ),
+                        )
+                        if (!accepted) return
+                        param.args.getOrNull(1)?.let { callback ->
+                            runCatching {
+                                callback.javaClass.methods.firstOrNull {
+                                    it.name == "onResult" && it.parameterCount == 2
+                                }?.apply { isAccessible = true }?.invoke(callback, 0, "success")
+                            }
+                        }
+                        param.result = null
+                        BridgeLog.info(TAG, "find earphone dispatch ${if (start) "START" else "STOP"} for ${state.mac}")
+                    }
+                })
+                BridgeLog.info(TAG, "hooked $managerName.h for find earphone")
+                hooked++
+            }
+            if (hooked == 0) BridgeLog.warn(TAG, "DeviceControlManager.h unavailable on this ConnectCenter build")
+        }.onFailure { BridgeLog.warn(TAG, "DeviceControlManager.h unavailable", it) }
     }
 
     private fun hookControlParse(loader: ClassLoader) {
@@ -143,9 +227,12 @@ object ControlCenterBridgeHook {
                                 val mac = param.args.getOrNull(0) as? String
                                 val option = param.args.getOrNull(1) ?: return@runCatching
                                 fillOptionControl(optionClass, soundClass, option)
-                                currentState(mac.orEmpty())?.noiseMode?.let { mode ->
-                                    applyCheckedMode(option, mode)
-                                    BridgeLog.info(TAG, "option refresh $mac -> $mode")
+                                currentState(mac.orEmpty())?.let { state ->
+                                    state.noiseMode?.let { mode ->
+                                        applyCheckedMode(option, mode)
+                                        BridgeLog.info(TAG, "option refresh $mac -> $mode")
+                                    }
+                                    applyCheckedSpatial(option, state.spatialAudioMode > 0)
                                 }
                             }
                         }
@@ -224,6 +311,21 @@ object ControlCenterBridgeHook {
     private fun applyCheckedMode(option: Any, mode: NoiseMode) {
         val selected = NoiseMode.toOptionKey(mode)
         val items = @Suppress("UNCHECKED_CAST") (invoke(option, "getListSounds") as? List<Any>) ?: return
+        val isNoiseList = items.any {
+            (invoke(it, "getSoundKey") as? String) in setOf("key_noice_reduction", "key_transparent", "key_close")
+        }
+        if (!isNoiseList) return
+        items.forEach { item ->
+            val key = invoke(item, "getSoundKey") as? String ?: return@forEach
+            invoke(item, "setChecked", key == selected)
+        }
+    }
+
+    private fun applyCheckedSpatial(option: Any, enabled: Boolean) {
+        val items = @Suppress("UNCHECKED_CAST") (invoke(option, "getListSounds") as? List<Any>) ?: return
+        val keys = items.mapNotNull { invoke(it, "getSoundKey") as? String }.toSet()
+        if (keys != setOf("key_open", "key_close")) return
+        val selected = if (enabled) "key_open" else "key_close"
         items.forEach { item ->
             val key = invoke(item, "getSoundKey") as? String ?: return@forEach
             invoke(item, "setChecked", key == selected)
@@ -322,6 +424,19 @@ object ControlCenterBridgeHook {
             }
         }
         return (icon to label).also { iconCache[key] = it }
+    }
+
+    private fun readField(target: Any, name: String): Any? {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
+            val field = runCatching { cls.getDeclaredField(name) }.getOrNull()
+            if (field != null) {
+                field.isAccessible = true
+                return field.get(target)
+            }
+            cls = cls.superclass
+        }
+        return null
     }
 
     private fun invoke(target: Any, name: String, vararg args: Any?): Any? {

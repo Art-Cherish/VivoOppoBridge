@@ -35,4 +35,14 @@ object ConnectionPopupPolicy {
 
         return true
     }
+
+    /**
+     * When at least one earbud reports a valid battery (0..100) while the charging case has no
+     * valid reading (sleeping / drained / unreachable), show the centered earbuds-only popup.
+     */
+    fun shouldShowEarbudsOnly(state: BridgeState): Boolean {
+        val hasEarbudBattery = state.leftBattery in 0..100 || state.rightBattery in 0..100
+        val hasCaseBattery = state.caseBattery in 0..100
+        return hasEarbudBattery && !hasCaseBattery
+    }
 }

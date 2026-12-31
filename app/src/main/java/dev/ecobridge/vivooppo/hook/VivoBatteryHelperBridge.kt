@@ -43,20 +43,29 @@ object VivoBatteryHelperBridge {
         hookAfter(observer, "createSupportServiceList", String::class.java) { param ->
             val mac = param.args.getOrNull(0) as? String ?: return@hookAfter
             if (currentState(mac) == null) return@hookAfter
-            param.result = ArrayList(OriginConnectCenterPayloads.NOISE_SERVICES)
-            BridgeLog.info(TAG, "support services requested for $mac -> noise")
+            param.result = ArrayList(OriginConnectCenterPayloads.ALL_SERVICES)
+            BridgeLog.info(TAG, "support services requested for $mac -> noise+spatial+find")
         }
         hookAfter(observer, "createSupportOptionList", String::class.java, String::class.java) { param ->
             val mac = param.args.getOrNull(0) as? String ?: return@hookAfter
             val service = param.args.getOrNull(1) as? String
-            if (service != OriginConnectCenterPayloads.NOISE_SERVICE) return@hookAfter
             if (currentState(mac) == null) return@hookAfter
-            param.result = ArrayList(OriginConnectCenterPayloads.NOISE_OPTIONS)
+            val options = when (service) {
+                OriginConnectCenterPayloads.NOISE_SERVICE -> OriginConnectCenterPayloads.NOISE_OPTIONS
+                OriginConnectCenterPayloads.SPATIAL_SERVICE -> OriginConnectCenterPayloads.SPATIAL_OPTIONS
+                OriginConnectCenterPayloads.FIND_SERVICE -> OriginConnectCenterPayloads.FIND_OPTIONS
+                else -> return@hookAfter
+            }
+            param.result = ArrayList(options)
         }
         hookAfter(observer, "createPropertyJson", String::class.java) { param ->
             val mac = param.args.getOrNull(0) as? String ?: return@hookAfter
             val state = currentState(mac) ?: return@hookAfter
-            param.result = OriginConnectCenterPayloads.mergePropertyJson(param.result as? String, state)
+            param.result = OriginConnectCenterPayloads.mergePropertyJson(
+                param.result as? String,
+                state,
+                ringing = FindEarphoneRinger.isRinging(),
+            )
         }
         hookBefore(observer, "onGetDeviceConnection", String::class.java) { param ->
             val mac = param.args.getOrNull(0) as? String ?: return@hookBefore
@@ -85,6 +94,47 @@ object VivoBatteryHelperBridge {
                     BridgeLog.info(TAG, "reconnect dispatch for $reconnectMac accepted=$accepted")
                 }
                 // Keep the original observer's connectAllEnabledProfiles()/callback running.
+                return@hookBefore
+            }
+            val findParsed = OriginConnectCenterPayloads.parseFindDispatch(json)
+            if (findParsed != null) {
+                val state = currentState(findParsed.first) ?: return@hookBefore
+                if (findParsed.second) {
+                    FindEarphoneRinger.start { ringing ->
+                        reportProperty(state.mac, OriginConnectCenterPayloads.findProperty(ringing))
+                    }
+                } else {
+                    FindEarphoneRinger.stop(notify = false)
+                    reportProperty(state.mac, OriginConnectCenterPayloads.findProperty(false))
+                }
+                invokeResult(param.args.getOrNull(1), 0, "success")
+                param.result = null
+                BridgeLog.info(TAG, "find earphone ${if (findParsed.second) "START" else "STOP"} for ${state.mac}")
+                return@hookBefore
+            }
+            val spatialParsed = OriginConnectCenterPayloads.parseSpatialDispatch(json)
+            if (spatialParsed != null) {
+                val state = currentState(spatialParsed.first) ?: return@hookBefore
+                val ctx = RuntimeSupport.currentApplication() ?: return@hookBefore
+                val targetMode = if (!spatialParsed.second) {
+                    0
+                } else if (BridgeClient.getSettings(ctx).spatialHeadTracking) {
+                    2
+                } else {
+                    1
+                }
+                val accepted = BridgeClient.enqueueControl(
+                    ctx,
+                    BridgeControl(
+                        mac = state.mac,
+                        action = BridgeAction.SET_SPATIAL,
+                        value = targetMode,
+                    ),
+                )
+                if (!accepted) return@hookBefore
+                invokeResult(param.args.getOrNull(1), 0, "success")
+                param.result = null
+                BridgeLog.info(TAG, "spatial dispatch mode=$targetMode for ${state.mac}")
                 return@hookBefore
             }
             val parsed = OriginConnectCenterPayloads.parseNoiseDispatch(json) ?: return@hookBefore
@@ -204,16 +254,39 @@ object VivoBatteryHelperBridge {
             .getMethod("reportDeviceStatus", BluetoothDevice::class.java, Boolean::class.javaPrimitiveType)
             .invoke(connector, device, true)
 
-        // Original reportDeviceStatus sends battery. Noise is a separate propertyChange item.
+        // Original reportDeviceStatus sends battery. Noise & spatial audio are separate propertyChange items.
         OriginConnectCenterPayloads.noiseProperty(state.noiseMode)?.let { property ->
-            val api = field(connector, "mConnectCenterApi") ?: return@let
-            val business = OriginConnectCenterPayloads.propertyChangeJson(property)
-            val report = api.javaClass.methods.firstOrNull {
-                it.name == "reportBusinessInfo" && it.parameterCount == 3 &&
-                    it.parameterTypes[0] == String::class.java && it.parameterTypes[1] == String::class.java
-            }?.apply { isAccessible = true } ?: return@let
-            report.invoke(api, state.mac, business, null)
+            reportPropertyOnConnector(connector, state.mac, property)
         }
+        reportPropertyOnConnector(
+            connector,
+            state.mac,
+            OriginConnectCenterPayloads.spatialProperty(state.spatialAudioMode),
+        )
+    }
+
+    fun reportFindState(mac: String, ringing: Boolean) {
+        reportProperty(mac, OriginConnectCenterPayloads.findProperty(ringing))
+    }
+
+    private fun reportProperty(mac: String, property: org.json.JSONObject) {
+        runCatching {
+            val loader = classLoader ?: return
+            val helperType = loader.loadClass(helperClass)
+            val helper = helperType.getMethod("getInstance").invoke(null) ?: return
+            val connector = field(helper, "mConnbaseConnector") ?: return
+            reportPropertyOnConnector(connector, mac, property)
+        }
+    }
+
+    private fun reportPropertyOnConnector(connector: Any, mac: String, property: org.json.JSONObject) {
+        val api = field(connector, "mConnectCenterApi") ?: return
+        val business = OriginConnectCenterPayloads.propertyChangeJson(property)
+        val report = api.javaClass.methods.firstOrNull {
+            it.name == "reportBusinessInfo" && it.parameterCount == 3 &&
+                it.parameterTypes[0] == String::class.java && it.parameterTypes[1] == String::class.java
+        }?.apply { isAccessible = true } ?: return
+        report.invoke(api, mac, business, null)
     }
 
     fun hasRecord(mac: String): Boolean = runCatching {
@@ -226,6 +299,7 @@ object VivoBatteryHelperBridge {
     }.getOrDefault(false)
 
     private fun disconnect(mac: String) {
+        FindEarphoneRinger.stop(notify = false)
         runCatching {
             val loader = classLoader ?: return
             val helperType = loader.loadClass(helperClass)

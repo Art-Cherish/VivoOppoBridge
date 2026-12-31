@@ -12,6 +12,7 @@ data class EarbudSnapshot(
     val noiseMode: NoiseMode? = null,
     val spatialAudioMode: Int = 0,
     val gameModeEnabled: Boolean? = null,
+    val hiResEnabled: Boolean? = null,
 )
 
 /**
@@ -33,6 +34,7 @@ class BridgeSession(
     private var noiseMode: NoiseMode? = null
     private var spatialMode: Int = 0
     private var gameModeEnabled: Boolean? = null
+    private var hiResEnabled: Boolean? = null
     private var pendingAncTarget: NoiseMode? = null
     @Volatile private var productId: Int? = null
     private var discovered = false
@@ -51,6 +53,7 @@ class BridgeSession(
         val frames = listOf(
             GaiaOppoCodec.buildOppoBatteryQuery(),
             GaiaOppoCodec.buildOppoAncQuery(),
+            GaiaOppoCodec.OPPO_FIXED_BATCH_WAKE_PACKET,
             GaiaOppoCodec.buildOppoFrame(GaiaOppoCodec.OPPO_CMD_NOTIFY_IDS_QUERY),
         )
         frames.forEach(::send)
@@ -190,6 +193,24 @@ class BridgeSession(
                     }
                 }
 
+                GaiaOppoCodec.OPPO_CMD_GAME_MODE_SET_ACK -> {
+                    val status = frame.payload.firstOrNull()?.toInt()?.and(0xFF)
+                    if (status == 0) {
+                        log("Feature switch ACK ok")
+                    } else {
+                        log("OPPO feature switch failed: 0x8403 [%s]".format(GaiaOppoCodec.toHex(frame.payload)))
+                    }
+                }
+
+                GaiaOppoCodec.OPPO_CMD_SPATIAL_SET_ACK -> {
+                    val status = frame.payload.firstOrNull()?.toInt()?.and(0xFF)
+                    if (status == 0) {
+                        log("Spatial audio write ACK ok")
+                    } else {
+                        log("OPPO spatial write failed: 0x8422 [%s]".format(GaiaOppoCodec.toHex(frame.payload)))
+                    }
+                }
+
                 GaiaOppoCodec.OPPO_CMD_SPATIAL_NOTIFY -> {
                     val mode = frame.payload.firstOrNull()?.toInt()?.and(0xFF)
                     if (mode != null && mode in 0..2) {
@@ -203,12 +224,20 @@ class BridgeSession(
                     if (map == null) {
                         log("Ignoring malformed 0x810D status map")
                     } else {
+                        var changed = false
                         map.values[GaiaOppoCodec.OPPO_FEATURE_GAME_MODE]?.let {
                             if (gameModeEnabled != it) {
                                 gameModeEnabled = it
-                                publish()
+                                changed = true
                             }
                         }
+                        map.values[GaiaOppoCodec.OPPO_FEATURE_HI_RES]?.let {
+                            if (hiResEnabled != it) {
+                                hiResEnabled = it
+                                changed = true
+                            }
+                        }
+                        if (changed) publish()
                     }
                 }
             }
@@ -231,6 +260,24 @@ class BridgeSession(
         val frame = GaiaOppoCodec.buildOppoSpatialAudioSet(mode)
         send(frame)
         return frame
+    }
+
+    @Synchronized
+    fun requestHiRes(enabled: Boolean): List<ByteArray> {
+        val frames = listOf(
+            GaiaOppoCodec.buildOppoHiResSet(enabled),
+            GaiaOppoCodec.buildOppoFrame(
+                GaiaOppoCodec.OPPO_CMD_BATCH_WAKE_QUERY,
+                byteArrayOf(
+                    GaiaOppoCodec.OPPO_FEATURE_IN_EAR.toByte(),
+                    GaiaOppoCodec.OPPO_FEATURE_GAME_MODE.toByte(),
+                    GaiaOppoCodec.OPPO_FEATURE_DUAL_CONN.toByte(),
+                    GaiaOppoCodec.OPPO_FEATURE_HI_RES.toByte(),
+                ),
+            ),
+        )
+        frames.forEach(::send)
+        return frames
     }
 
     @Synchronized
@@ -260,6 +307,7 @@ class BridgeSession(
         noiseMode = noiseMode,
         spatialAudioMode = spatialMode,
         gameModeEnabled = gameModeEnabled,
+        hiResEnabled = hiResEnabled,
     )
 
     private fun initialDiscoveryFrames(): List<ByteArray> {

@@ -15,6 +15,7 @@ internal class PopupHeroBinder(
     private val context: Context,
     private val fullMediaView: SlotMediaView,
     private val dualRow: LinearLayout,
+    private val rightSlotHolder: View,
     private val earbudsMediaView: SlotMediaView,
     private val caseMediaView: SlotMediaView,
     private val earbudsTurntable: AgslTurntableView,
@@ -24,13 +25,19 @@ internal class PopupHeroBinder(
         val useEarbudsTurntable: Boolean,
         val useCaseTurntable: Boolean,
         val customCardBgColor: Int?,
+        val animateEarbudsFloat: Boolean = false,
     )
 
-    fun bind(darkMode: Boolean): Result {
+    fun bind(darkMode: Boolean, budsOnly: Boolean = false): Result {
         fullMediaView.release()
         earbudsMediaView.release()
         caseMediaView.release()
 
+        if (budsOnly) {
+            return bindEarbudsOnly()
+        }
+
+        rightSlotHolder.visibility = View.VISIBLE
         val full = PopupHeroMediaStore.load(context, PopupHeroMediaStore.Slot.FULL)
         if (full != null) {
             dualRow.visibility = View.GONE
@@ -42,6 +49,7 @@ internal class PopupHeroBinder(
                 useEarbudsTurntable = false,
                 useCaseTurntable = false,
                 customCardBgColor = customBg,
+                animateEarbudsFloat = false,
             )
         }
         return bindDualSlots(allowModel = true)
@@ -59,9 +67,41 @@ internal class PopupHeroBinder(
         caseTurntable.visibility = View.VISIBLE
     }
 
+    private fun bindEarbudsOnly(): Result {
+        fullMediaView.visibility = View.GONE
+        dualRow.visibility = View.VISIBLE
+        // Hiding the case slot lets the single left slot center across the full hero width.
+        rightSlotHolder.visibility = View.GONE
+        caseMediaView.visibility = View.GONE
+        caseTurntable.visibility = View.GONE
+
+        val media = PopupHeroMediaStore.loadEarbudsOnly(context)
+        return if (media != null) {
+            earbudsTurntable.visibility = View.GONE
+            earbudsMediaView.visibility = View.VISIBLE
+            earbudsMediaView.bind(media)
+            Result(
+                useEarbudsTurntable = false,
+                useCaseTurntable = false,
+                customCardBgColor = null,
+                animateEarbudsFloat = media is PopupHeroMediaStore.LoadedMedia.Image,
+            )
+        } else {
+            earbudsMediaView.visibility = View.GONE
+            earbudsTurntable.visibility = View.VISIBLE
+            Result(
+                useEarbudsTurntable = true,
+                useCaseTurntable = false,
+                customCardBgColor = null,
+                animateEarbudsFloat = false,
+            )
+        }
+    }
+
     private fun bindDualSlots(allowModel: Boolean): Result {
         fullMediaView.visibility = View.GONE
         dualRow.visibility = View.VISIBLE
+        rightSlotHolder.visibility = View.VISIBLE
         val useEarbuds = bindSideSlot(
             slot = PopupHeroMediaStore.Slot.EARBUDS,
             mediaView = earbudsMediaView,
@@ -78,6 +118,7 @@ internal class PopupHeroBinder(
             useEarbudsTurntable = useEarbuds,
             useCaseTurntable = useCase,
             customCardBgColor = null,
+            animateEarbudsFloat = false,
         )
     }
 

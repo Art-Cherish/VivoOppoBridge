@@ -148,7 +148,7 @@ internal object MainSections {
                 bgColor = if (primary) palette.accent else palette.buttonSecondaryBg,
                 rippleColor = if (primary) palette.accentRipple else palette.buttonSecondaryRipple,
                 textColor = if (primary) Color.WHITE else palette.buttonSecondaryText,
-                radiusDp = UiTokens.RadiusDp.MD,
+                radiusDp = UiTokens.RadiusDp.BADGE,
                 textSp = UiTokens.TextSp.BUTTON,
                 bold = primary,
                 horizontalPaddingDp = 6,
@@ -176,7 +176,7 @@ internal object MainSections {
         bgColor = if (primary) palette.accent else palette.accentSoftBg,
         rippleColor = if (primary) palette.accentRipple else palette.buttonSecondaryRipple,
         textColor = if (primary) Color.WHITE else palette.accent,
-        radiusDp = UiTokens.RadiusDp.MD,
+        radiusDp = UiTokens.RadiusDp.BADGE,
         textSp = UiTokens.TextSp.BUTTON,
         bold = true,
         onClick = onClick,
@@ -204,7 +204,7 @@ internal object MainSections {
                 bgColor = palette.buttonSecondaryBg,
                 rippleColor = palette.buttonSecondaryRipple,
                 textColor = palette.buttonSecondaryText,
-                radiusDp = UiTokens.RadiusDp.MD,
+                radiusDp = UiTokens.RadiusDp.BADGE,
                 textSp = UiTokens.TextSp.CAPTION,
                 bold = true,
                 horizontalPaddingDp = 4,
@@ -249,7 +249,7 @@ internal object MainSections {
             context = context,
             bgColor = bgColor,
             rippleColor = ripple,
-            radiusDp = UiTokens.RadiusDp.MD,
+            radiusDp = UiTokens.RadiusDp.BADGE,
             strokeColor = if (selected) Color.TRANSPARENT else palette.cardStroke,
             strokeWidthDp = if (selected) 0 else 1,
         )
@@ -295,21 +295,76 @@ internal object MainSections {
     fun header(context: Context, palette: UiTokens.Palette): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             val title = TextView(context).apply {
                 text = context.getString(R.string.main_header_title)
-                textSize = UiTokens.TextSp.HERO_TITLE
+                textSize = UiTokens.TextSp.HERO_TITLE + 1f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(palette.textPrimary)
+                gravity = Gravity.CENTER
             }
-            val sub = TextView(context).apply {
-                text = context.getString(R.string.main_header_subtitle)
-                textSize = UiTokens.TextSp.CAPTION
-                setTextColor(palette.textMuted)
-                setLineSpacing(UiTokens.dpFloat(context, 2f), 1f)
-            }
-            addView(title)
-            addView(sub, matchWidth(context, topDp = 4))
+            addView(title, matchWidth(context, topDp = 2))
         }
+
+    fun navRow(
+        context: Context,
+        palette: UiTokens.Palette,
+        title: String,
+        subtitleView: TextView,
+        onClick: () -> Unit,
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isClickable = true
+        isFocusable = true
+        val hp = UiTokens.dp(context, 12)
+        val vp = UiTokens.dp(context, 11)
+        setPadding(hp, vp, hp, vp)
+        background = UiViewFactory.rippleButtonBackground(
+            context = context,
+            bgColor = palette.logBg,
+            rippleColor = palette.buttonSecondaryRipple,
+            radiusDp = UiTokens.RadiusDp.MD,
+            strokeColor = palette.cardStroke,
+            strokeWidthDp = 1,
+        )
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                TextView(context).apply {
+                    text = title
+                    textSize = UiTokens.TextSp.BODY
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(palette.textPrimary)
+                },
+            )
+            addView(subtitleView, matchWidth(context, topDp = 2))
+        }
+        addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        addView(
+            TextView(context).apply {
+                text = "›"
+                textSize = 20f
+                setTextColor(palette.textMuted)
+            },
+        )
+        setOnClickListener { onClick() }
+    }
+
+    fun styleSegmentPill(
+        context: Context,
+        palette: UiTokens.Palette,
+        button: Button,
+        selected: Boolean,
+    ) {
+        button.background = UiViewFactory.rippleButtonBackground(
+            context = context,
+            bgColor = if (selected) palette.accent else palette.buttonSecondaryBg,
+            rippleColor = if (selected) palette.accentRipple else palette.buttonSecondaryRipple,
+            radiusDp = UiTokens.RadiusDp.BADGE,
+        )
+        button.setTextColor(if (selected) Color.WHITE else palette.buttonSecondaryText)
+    }
 
     fun logConsole(context: Context, palette: UiTokens.Palette): TextView =
         TextView(context).apply {

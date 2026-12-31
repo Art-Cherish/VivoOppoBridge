@@ -144,4 +144,44 @@ class ConnectionPopupPolicyTest {
         assertTrue(PopupHeroMediaStore.detectVideoHeader(webmHeader))
         assertFalse(PopupHeroMediaStore.detectVideoHeader(pngHeader))
     }
+
+    @Test
+    fun earbudsOnlyModeTriggersOnlyWhenBudsKnownAndCaseMissing() {
+        assertTrue(
+            ConnectionPopupPolicy.shouldShowEarbudsOnly(
+                state().copy(leftBattery = 100, rightBattery = 100, caseBattery = -1),
+            ),
+        )
+        assertTrue(
+            ConnectionPopupPolicy.shouldShowEarbudsOnly(
+                state().copy(leftBattery = 85, rightBattery = -1, caseBattery = -1),
+            ),
+        )
+        assertTrue(
+            ConnectionPopupPolicy.shouldShowEarbudsOnly(
+                state().copy(leftBattery = -1, rightBattery = 72, caseBattery = -1),
+            ),
+        )
+        // 0% is a valid reported case battery, so keep showing the case slot.
+        assertFalse(
+            ConnectionPopupPolicy.shouldShowEarbudsOnly(
+                state().copy(leftBattery = 100, rightBattery = 100, caseBattery = 0),
+            ),
+        )
+        assertFalse(
+            ConnectionPopupPolicy.shouldShowEarbudsOnly(
+                state().copy(leftBattery = 100, rightBattery = 100, caseBattery = 10),
+            ),
+        )
+        assertFalse(
+            ConnectionPopupPolicy.shouldShowEarbudsOnly(
+                state().copy(leftBattery = -1, rightBattery = -1, caseBattery = -1),
+            ),
+        )
+        assertFalse(
+            ConnectionPopupPolicy.shouldShowEarbudsOnly(
+                state().copy(leftBattery = -1, rightBattery = -1, caseBattery = 50),
+            ),
+        )
+    }
 }

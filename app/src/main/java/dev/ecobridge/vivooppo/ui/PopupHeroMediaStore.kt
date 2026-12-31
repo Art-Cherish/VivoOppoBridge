@@ -231,13 +231,8 @@ object PopupHeroMediaStore {
         }
     }
 
-    fun loadConfig(context: Context, slot: Slot): PopupVideoConfig? {
-        val file = configFile(context, slot)
-        if (!file.isFile || file.length() !in 1L..PopupVideoConfig.MAX_CONFIG_BYTES) return null
-        return runCatching {
-            PopupVideoConfig.parseJson(file.readText(Charsets.UTF_8)).getOrNull()
-        }.getOrNull()
-    }
+    fun loadConfig(context: Context, slot: Slot): PopupVideoConfig? =
+        loadConfig(PopupPresetStore.activeDir(context), slot)
 
     fun clearAll(context: Context): Boolean {
         if (activePreset(context) != null) {
@@ -256,10 +251,42 @@ object PopupHeroMediaStore {
         return ok
     }
 
-    fun load(context: Context, slot: Slot): LoadedMedia? {
-        val file = mediaFile(context, slot)
+    fun load(context: Context, slot: Slot): LoadedMedia? =
+        loadFromDir(PopupPresetStore.activeDir(context), slot)
+
+    /**
+     * Loads an earbuds-only hero asset strictly read-only without copying/modifying preset dirs:
+     * 1) active preset's EARBUDS slot,
+     * 2) legacy root EARBUDS slot,
+     * 3) IMAGES preset's EARBUDS slot (so MODEL/VIDEO presets with only a combined full asset
+     *    still display clean dual earbuds when the charging case is sleeping or absent).
+     */
+    fun loadEarbudsOnly(context: Context): LoadedMedia? {
+        val filesDir = context.applicationContext.filesDir
+        loadFromDir(PopupPresetStore.activeDir(filesDir), Slot.EARBUDS)?.let { return it }
+        loadFromDir(filesDir, Slot.EARBUDS)?.let { return it }
+        val imagesDir = PopupPresetStore.presetDir(filesDir, PopupPresetStore.Preset.IMAGES)
+        return loadFromDir(imagesDir, Slot.EARBUDS)
+    }
+
+    /**
+     * Read-only hero lookup for the main dashboard: prioritizes the isolated MODEL preset's 3D
+     * asset without altering `active_preset.txt`, then falls back to active/IMAGES/legacy FULL.
+     */
+    fun loadMainHero(context: Context): LoadedMedia? {
+        val filesDir = context.applicationContext.filesDir
+        val modelDir = PopupPresetStore.presetDir(filesDir, PopupPresetStore.Preset.MODEL)
+        loadFromDir(modelDir, Slot.FULL)?.let { return it }
+        loadFromDir(PopupPresetStore.activeDir(filesDir), Slot.FULL)?.let { return it }
+        val imagesDir = PopupPresetStore.presetDir(filesDir, PopupPresetStore.Preset.IMAGES)
+        loadFromDir(imagesDir, Slot.FULL)?.let { return it }
+        return loadFromDir(filesDir, Slot.FULL)
+    }
+
+    private fun loadFromDir(dir: File, slot: Slot): LoadedMedia? {
+        val file = File(dir, slot.fileName)
         if (!file.isFile || file.length() <= 0L) return null
-        val savedKind = readSavedKind(context, slot)
+        val savedKind = readSavedKind(dir, slot)
         if (savedKind == MediaFileClassifier.MediaKind.MODEL || PopupModelDocument.isModelFile(file)) {
             return LoadedMedia.Model(file)
         }
@@ -270,14 +297,25 @@ object PopupHeroMediaStore {
                 n > 0 && detectVideoHeader(buf.copyOf(n))
             }
         }.getOrDefault(false)
-        if (isVideo) return LoadedMedia.Video(file, loadConfig(context, slot))
+        if (isVideo) return LoadedMedia.Video(file, loadConfig(dir, slot))
         return runCatching { LoadedMedia.Image(decodeFile(file)) }.getOrNull()
     }
 
-    private fun readSavedKind(context: Context, slot: Slot): MediaFileClassifier.MediaKind? = runCatching {
-        val raw = metaFile(context, slot).takeIf { it.isFile }?.readText()?.trim()
+    private fun loadConfig(dir: File, slot: Slot): PopupVideoConfig? {
+        val file = File(dir, slot.configFileName)
+        if (!file.isFile || file.length() !in 1L..PopupVideoConfig.MAX_CONFIG_BYTES) return null
+        return runCatching {
+            PopupVideoConfig.parseJson(file.readText(Charsets.UTF_8)).getOrNull()
+        }.getOrNull()
+    }
+
+    private fun readSavedKind(dir: File, slot: Slot): MediaFileClassifier.MediaKind? = runCatching {
+        val raw = File(dir, slot.metaFileName).takeIf { it.isFile }?.readText()?.trim()
         raw?.let(MediaFileClassifier.MediaKind::valueOf)
     }.getOrNull()
+
+    private fun readSavedKind(context: Context, slot: Slot): MediaFileClassifier.MediaKind? =
+        readSavedKind(PopupPresetStore.activeDir(context), slot)
 
     private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

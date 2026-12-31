@@ -255,6 +255,19 @@ class BridgeSessionTest {
             hex("00 09 05 01 04 01 0B 01 11 01 13 01 18 01 06 01 27 01 28 00"),
         ))
         assertEquals(true, h.session.snapshot().gameModeEnabled)
+        assertEquals(true, h.session.snapshot().hiResEnabled)
+
+        val hiResOff = h.session.requestHiRes(false)
+        assertEquals(2, hiResOff.size)
+        assertEquals(0x0403, frameCommand(hiResOff[0]))
+        assertArrayEquals(hex("18 00"), payload(hiResOff[0]))
+        assertEquals(0x010D, frameCommand(hiResOff[1]))
+
+        h.session.handleOppoRx(GaiaOppoCodec.buildOppoFrame(
+            0x810D,
+            hex("00 04 05 01 11 01 18 00 1A 00"),
+        ))
+        assertEquals(false, h.session.snapshot().hiResEnabled)
 
         h.session.handleOppoRx(GaiaOppoCodec.buildOppoFrame(0x810C, hex("00 01 01 08 00")))
         assertEquals(NoiseMode.OFF, h.session.snapshot().noiseMode)

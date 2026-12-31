@@ -10,6 +10,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
 import dev.ecobridge.vivooppo.R
+import dev.ecobridge.vivooppo.ipc.A2dpCodecRequest
 import dev.ecobridge.vivooppo.ipc.BridgeAction
 import dev.ecobridge.vivooppo.ipc.BridgeClient
 import dev.ecobridge.vivooppo.ipc.BridgeControl
@@ -120,7 +121,10 @@ internal class MainViewController(
             toast("尚无目标耳机；请先连接一次 OPPO Enco X3")
             return
         }
-        if (action != BridgeAction.RECONNECT && !state.connected) {
+        val allowOffline = action == BridgeAction.RECONNECT ||
+            action == BridgeAction.SET_A2DP_CODEC ||
+            action == BridgeAction.A2DP_RECONNECT
+        if (!allowOffline && !state.connected) {
             toast("蓝牙桥当前未连接；请确认耳机已连接且作用域已启用")
             return
         }
@@ -132,9 +136,29 @@ internal class MainViewController(
             when {
                 !accepted -> "控制未接受"
                 action == BridgeAction.RECONNECT -> "已请求重新占用耳机控制通道"
-                else -> "已排队：${action.name}，等待耳机状态回读"
+                action == BridgeAction.A2DP_RECONNECT -> "已请求重连 A2DP 音频通道"
+                action == BridgeAction.SET_SPATIAL && value > 0 -> "正在关 Hi-Res、开空间音频并重连 AAC"
+                action == BridgeAction.SET_SPATIAL && value == 0 -> "正在关空间音频、开 Hi-Res 并切 LHDC V5"
+                else -> "已下发，等待耳机状态同步"
             },
         )
+    }
+
+    fun sendCodecConfig(request: A2dpCodecRequest) {
+        val state = currentBridgeState
+        if (state == null || state.mac.isBlank()) {
+            toast("尚无目标耳机；请先连接一次 OPPO Enco X3")
+            return
+        }
+        val accepted = BridgeClient.enqueueControl(
+            activity,
+            BridgeControl(
+                mac = state.mac,
+                action = BridgeAction.SET_A2DP_CODEC,
+                payload = request.toJsonString(),
+            ),
+        )
+        toast(if (accepted) "正在应用音频编码设置..." else "编码设置未接受")
     }
 
     fun previewPopup() {

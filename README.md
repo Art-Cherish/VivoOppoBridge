@@ -2,8 +2,8 @@
 
 把 **OPPO Enco X3** 接入 vivo **OriginOS 连接中心** 的 LSPosed 模块：在系统蓝牙进程维护 OPPO RFCOMM 控制会话，把电量与三态降噪变成 OriginOS 原生磁贴和卡片控件。
 
-> **状态：1.6.0（实验性项目）**
-> 已在 Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0 的 vivo 真机上验证：快捷区磁贴、左右与充电盒电量、降噪/通透/关闭三态切换及高亮同步；打开欢律抢占 `079a` 后可在连接中心点击“连接”重占会话并恢复卡片。其他 ROM、机型、耳机固件可能使用不同的混淆类名或协议变体，请先阅读[验证边界](#验证边界与已知限制)。
+> **状态：1.6.1（实验性项目，应用显示名 `OVBridge`）**
+> 已在 Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0 与 1.7.8.0 的 vivo 真机上验证：快捷区磁贴、左右与充电盒电量、降噪/通透/关闭三态切换及高亮同步、空间音频（`0x0422`）↔ Hi-Res（`0x0403/0x18`）互斥联动与 A2DP 编码切换（`LHDC V5` / `AAC` / `SBC`、采样率与位深）、宿主侧查找播放声音（`vdfs_find_earphone`）、无盒仅双耳居中弹窗；打开欢律抢占 `079a` 后可在连接中心点击“连接”重占会话并恢复卡片。其他 ROM、机型、耳机固件可能使用不同的混淆类名或协议变体，请先阅读[验证边界](#验证边界与已知限制)。
 >
 > 本项目是非官方第三方软件，与 vivo、OPPO 无任何关联。仅面向你自己拥有且已获得调试/Root 授权的设备；修改系统进程 Hook 有导致系统功能异常的风险，请先准备回滚手段。
 
@@ -19,10 +19,13 @@
 | 配置面板与诊断日志 | ✅ | 状态查看、目标 MAC/名称匹配、手动刷新和降噪控制、最近协议日志、连接弹窗即时开关 |
 | 连接弹窗与本地素材 | ✅ 真机验证 | 半透明底部卡片（可选悬浮窗 + 通知降级）、AGSL 兜底；支持在应用私有目录导入图片/动图、MP4/WebM 视频及 JSON 分段配置 |
 | 本地 3D 模型渲染（Filament） | ✅ 真机验证 | 基于 `pzcn/OPods`（GPL-3.0-only）与 Google Filament `1.74.0` 透明渲染用户自备 `.glb` / `.vfxms` 模型，支持自动旋转与拖动环视（仓库与 APK 不内置任何厂商资产） |
-| 空间音频 `0x0422` | 🧪 实验性 | 仅手动诊断按钮 / Spatializer Hook；未确认 Enco X3 当前固件 |
-| 游戏低延迟 `0x0403/05` | 🧪 实验性 | 参考映射与状态表读回；型号支持待单独确认 |
-| `VivoTws` 详情页接口 | ⚠️ 未完成 | 旧版兼容 Hook 在新款 OriginOS 上签名不匹配，不在 1.4.4 已验证范围 |
-| 查找耳机 / 自适应 / 多档降噪 | ❌ 未实现 | 不发送无公开依据的命令 |
+| 空间音频 `0x0422` + Hi-Res `0x0403/18` | ✅ 真机验证 | 连接中心与主界面支持关闭/固定/头动；开空间自动关 Hi-Res 并重连确认 AAC，关空间自动开 Hi-Res 并保持默认 `LHDC V5 48k/24bit`（不改采样率）；主界面含独立 Hi-Res 开关与居中红/白确认弹窗 |
+| A2DP 编码 / 采样率 / 位深调节 | ✅ 真机验证 | 二级菜单读取协商能力（`LHDC V5` / `AAC` / `SBC`、采样率 `44.1k/48k/96k/192k`、位深 `16/24/32bit`），不支持档位灰显禁用 |
+| 查找 / 播放声音（`vdfs_find_earphone`） | ✅ 真机验证 | 连接中心卡片拦截后由蓝牙宿主进程经 A2DP 播放渐强双音信标，支持 `播放声音 ↔ 停止播放` 状态同步 |
+| 无盒仅双耳居中弹窗 | ✅ 真机验证 | 充电盒无电量且至少一耳有电量时隐藏充电盒电量与模型，双耳居中展示 |
+| 主界面玻璃胶囊 UI | ✅ 真机验证 | 居中简写标题 `Enco X3`、只读 3D 模型展示、毛玻璃长椭圆降噪三态 Q 弹切换器、全局半透明玻璃胶囊按钮、二级设置整合；低延迟按钮暂已屏蔽 |
+| 游戏低延迟 `0x0403/05` | 🧪 实验性 | 参考映射与状态表读回；UI 按钮已暂屏蔽 |
+| `VivoTws` 详情页接口 | ⚠️ 未完成 | 旧版兼容 Hook 在新款 OriginOS 上签名不匹配，不在当前已验证范围 |
 
 ## 工作原理
 
@@ -62,7 +65,7 @@ com.android.bluetooth
 
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/Art-Cherish/VivoOppoBridge/releases) 下载 `app-debug.apk` 或 `app-release.apk`（1.6.0）。两个 APK 均不包含任何厂商官方 3D 模型、视频或渲染图。
+1. 从 [GitHub Releases](https://github.com/Art-Cherish/VivoOppoBridge/releases) 下载 `app-debug.apk` 或 `app-release.apk`（1.6.1）。两个 APK 均不包含任何厂商官方 3D 模型、视频或渲染图。
 2. 安装：`adb install -r app-debug.apk`。若旧版签名不同，先备份必要配置再卸载旧版。
 3. 打开 LSPosed，启用 **VivoOppoBridge**，勾选以下四个作用域：
    - `com.android.bluetooth`
@@ -70,7 +73,7 @@ com.android.bluetooth
    - `com.android.vivo.tws.vivotws`
    - `com.android.settings`
 4. 重启手机并解锁一次。
-5. 打开 `VivoOppoBridge (Enco X3)`：
+5. 打开 **`OVBridge`**（包名 `dev.ecobridge.vivooppo`）：
    - MAC 可留空，按名称匹配 `OPPO Enco X3`（明确排除 X3i/X3s）；
    - 也可以填入精确蓝牙 MAC 强制匹配；
    - 确认应用显示 `桥接：已连接（CONNECTED）`。
@@ -99,9 +102,10 @@ export ANDROID_HOME=/path/to/android-sdk
 
 ## 验证
 
-- **JVM 单元测试**：12 个测试类、68 项测试，覆盖 OPPO/vivo 帧编解码、拆包与坏包恢复、电量增量合并、降噪 ACK/事件/回读、真实 Enco X3 抓包样本、JSON 设置、ConnectCenter 上报契约、`Connect/RECONNECT` 分发、连接弹窗策略、视频分段 JSON 配置、`.glb`/`.vfxms` 容器校验、A2DP/HFP 断开状态匹配、UI 格式化/日志精简、媒体分类、预设隔离与视频裁剪矩阵。
-- **Android Lint**：0 error（29 warnings，主要为 Xposed/反射/旧 targetSdk 提示）。
-- **APK**：1.6.0 (160)，minSdk 33，targetSdk 34，仅打包 `arm64-v8a`（含 Filament `1.74.0` 原生库），提供 `app-debug.apk` 与 `app-release.apk`（个人自用构建，使用 Android Debug 证书签名，APK Signature Scheme v2 校验通过；不内置任何官方模型/视频/图片）。
+- **JVM 单元测试**：13 个测试类、73 项测试，覆盖 OPPO/vivo 帧编解码、拆包与坏包恢复、电量增量合并、降噪 ACK/事件/回读、Hi-Res `0x0403/0x18` 与 `0x810D` 回读、真实 Enco X3 抓包样本、A2DP 编码/采样率/位深掩码与 JSON 契约、JSON 设置、ConnectCenter 上报契约（含 `spatial` 选项顺序与 `FIND_EARPHONE`）、`Connect/RECONNECT` 分发、连接弹窗策略（含仅双耳居中）、视频分段 JSON 配置、`.glb`/`.vfxms` 容器校验、A2DP/HFP 断开状态匹配、UI 格式化/日志精简、媒体分类、预设隔离与视频裁剪矩阵。
+- **Android Lint**：0 error。
+- **APK**：1.6.1 (161)，应用名 `OVBridge`，minSdk 33，targetSdk 34，仅打包 `arm64-v8a`（含 Filament `1.74.0` 原生库），提供 `app-debug.apk` 与 `app-release.apk`（使用 Android Debug 证书签名，APK Signature Scheme v2 校验通过；不内置任何官方模型/视频/图片）。
+- **真机 1.6.1 验证**：已验证 `OVBridge` 居中 `Enco X3` 标题、毛玻璃长椭圆降噪 Q 弹切换器、全局半透明玻璃胶囊按钮、独立 Hi-Res 开关与居中红/白确认弹窗、二级编码/采样率/位深调节菜单、空间音频 ↔ Hi-Res 互斥与重连闭环（开空间关 Hi-Res 并确认 `AAC 44.1k/16bit`；关空间开 Hi-Res 并保持默认 `LHDC V5 48k/24bit`）、ConnectCenter 空间音频 + 查找耳机与无盒仅双耳居中弹窗。
 - **真机 1.6.0 UI 重构**：单标题卡片化主界面、浅色状态栏对比度、简洁单行关键事件日志、自适应矢量图标、三套隔离预设（`1 模型` / `2 图片` / `3 视频`）与 `autoCrop` 视频居中缩放均已在 vivo Android 17 / OriginOS 17.0 真机验证通过。
 - **真机 1.5.1 断链状态同步**：已验证进程重启残留清理、关闭蓝牙后连接中心清空、重开蓝牙恢复、蓝牙保持开启时入仓 RFCOMM/ACL 断开即时上报离线（含 `hadRecord=false` 场景），以及手动关盖切换其他蓝牙设备。
 - **真机**：Android 17 / OriginOS 17.0 / ConnectCenter 1.7.6.0；蓝牙 `bindDevice` 成功，快捷区磁贴显示 `OPPO Enco X3` 与左右耳电量，展开显示三态降噪，三个模式写入均收到 `0x8404 [00]` 和对应的主动事件，界面高亮随真实回读更新。

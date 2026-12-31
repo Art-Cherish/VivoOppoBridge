@@ -159,6 +159,17 @@ object UiFormatters {
             m.startsWith("noise dispatch ANC") -> "切换模式：降噪"
             m.startsWith("noise dispatch TRANSPARENCY") -> "切换模式：通透"
             m.startsWith("noise dispatch OFF") -> "切换模式：关闭"
+            m.startsWith("spatial dispatch mode=0") -> "空间音频：关闭"
+            m.startsWith("spatial dispatch mode=1") -> "空间音频：固定"
+            m.startsWith("spatial dispatch mode=2") -> "空间音频：头动"
+            m.startsWith("Spatial audio write ACK ok") -> "空间音频指令已确认"
+            m.startsWith("spatial flow:") -> m.removePrefix("spatial flow:").trim()
+            m.startsWith("A2DP codec") -> m.replace(MAC_INLINE_REGEX, "").trim()
+            m.startsWith("Hi-Res") -> m.replace(MAC_INLINE_REGEX, "").trim()
+            m.startsWith("find earphone START") -> "查找耳机：开始响铃"
+            m.startsWith("find earphone STOP") -> "查找耳机：已停止"
+            m.startsWith("find earphone dispatch START") -> "查找耳机：已下发响铃"
+            m.startsWith("find earphone dispatch STOP") -> "查找耳机：已下发停止"
             m.startsWith("ANC write ACK") -> "降噪指令已确认"
             m.startsWith("manual reconnect requested") -> "正在重连并抢回控制"
             m.startsWith("manual reconnect succeeded") -> "重连成功"

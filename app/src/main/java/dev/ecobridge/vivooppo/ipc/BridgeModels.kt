@@ -51,6 +51,8 @@ data class BridgeState(
     val noiseMode: NoiseMode? = null,
     val spatialAudioMode: Int = 0,
     val gameModeEnabled: Boolean? = null,
+    val hiResEnabled: Boolean? = null,
+    val a2dpCodec: A2dpCodecSnapshot? = null,
     val connected: Boolean = false,
     val transport: String = "IDLE",
     val updatedAt: Long = 0L,
@@ -66,6 +68,8 @@ data class BridgeState(
         put("noiseMode", noiseMode?.name ?: JSONObject.NULL)
         put("spatialAudioMode", spatialAudioMode)
         put("gameModeEnabled", gameModeEnabled ?: JSONObject.NULL)
+        put("hiResEnabled", hiResEnabled ?: JSONObject.NULL)
+        put("a2dpCodec", a2dpCodec?.toJson() ?: JSONObject.NULL)
         put("connected", connected)
         put("transport", transport)
         put("updatedAt", updatedAt)
@@ -86,6 +90,8 @@ data class BridgeState(
                 noiseMode = if (o.isNull("noiseMode")) null else NoiseMode.entries.firstOrNull { it.name == o.optString("noiseMode") },
                 spatialAudioMode = o.optInt("spatialAudioMode", 0),
                 gameModeEnabled = if (o.isNull("gameModeEnabled")) null else o.optBoolean("gameModeEnabled"),
+                hiResEnabled = if (o.isNull("hiResEnabled")) null else o.optBoolean("hiResEnabled"),
+                a2dpCodec = if (o.isNull("a2dpCodec")) null else A2dpCodecSnapshot.fromJson(o.optJSONObject("a2dpCodec")),
                 connected = o.optBoolean("connected", false),
                 transport = o.optString("transport", "IDLE"),
                 updatedAt = o.optLong("updatedAt", 0L),
@@ -95,13 +101,24 @@ data class BridgeState(
     }
 }
 
-enum class BridgeAction { SET_NOISE, SET_SPATIAL, SET_GAME, REFRESH, RECONNECT }
+enum class BridgeAction {
+    SET_NOISE,
+    SET_SPATIAL,
+    SET_GAME,
+    SET_HI_RES,
+    SET_A2DP_CODEC,
+    A2DP_RECONNECT,
+    REFRESH,
+    RECONNECT,
+    FIND_EARPHONE,
+}
 
 data class BridgeControl(
     val id: String = java.util.UUID.randomUUID().toString(),
     val mac: String = "",
     val action: BridgeAction,
     val value: Int = 0,
+    val payload: String = "",
     val createdAt: Long = System.currentTimeMillis(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -109,6 +126,7 @@ data class BridgeControl(
         put("mac", mac)
         put("action", action.name)
         put("value", value)
+        put("payload", payload)
         put("createdAt", createdAt)
     }
 }
@@ -119,6 +137,7 @@ internal fun parseControl(o: JSONObject): BridgeControl? = runCatching {
         mac = o.optString("mac", ""),
         action = BridgeAction.valueOf(o.getString("action")),
         value = o.optInt("value", 0),
+        payload = o.optString("payload", ""),
         createdAt = o.optLong("createdAt", 0L),
     )
 }.getOrNull()

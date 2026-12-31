@@ -55,9 +55,13 @@ class OriginConnectCenterPayloadsTest {
 
         val root = JSONObject(OriginConnectCenterPayloads.propertyListJson(state))
         val items = root.getJSONArray("propertyJson")
-        assertEquals(2, items.length())
+        assertEquals(4, items.length())
         assertEquals("battery", items.getJSONObject(0).getString("property"))
         assertEquals("twsconn_noice_reduction", items.getJSONObject(1).getString("property"))
+        assertEquals("bluetooth_spatial_audio", items.getJSONObject(2).getString("property"))
+        assertEquals("key_close", items.getJSONObject(2).getString("option"))
+        assertEquals("vdfs_find_earphone", items.getJSONObject(3).getString("property"))
+        assertEquals("key_stop_ring", items.getJSONObject(3).getString("option"))
 
         val bluetoothNoise = JSONObject(
             OriginConnectCenterPayloads.propertyChangeJson(OriginConnectCenterPayloads.noiseProperty(NoiseMode.ANC)!!),
@@ -72,17 +76,24 @@ class OriginConnectCenterPayloadsTest {
             "propertyJson",
             org.json.JSONArray()
                 .put(JSONObject().put("property", "battery").put("headsetLeft", 1))
-                .put(JSONObject().put("property", "twsconn_noice_reduction").put("option", "key_noice_reduction")),
+                .put(JSONObject().put("property", "twsconn_noice_reduction").put("option", "key_noice_reduction"))
+                .put(JSONObject().put("property", "bluetooth_spatial_audio").put("option", "key_close"))
+                .put(JSONObject().put("property", "vdfs_find_earphone").put("option", "key_stop_ring")),
         ).toString()
         val merged = JSONObject(
-            OriginConnectCenterPayloads.mergePropertyJson(original, state.copy(noiseMode = NoiseMode.TRANSPARENCY)),
+            OriginConnectCenterPayloads.mergePropertyJson(
+                original,
+                state.copy(noiseMode = NoiseMode.TRANSPARENCY, spatialAudioMode = 2),
+                ringing = true,
+            ),
         ).getJSONArray("propertyJson")
-        assertEquals(2, merged.length())
+        assertEquals(4, merged.length())
         val battery = merged.getJSONObject(0)
         assertEquals("battery", battery.getString("property"))
         assertEquals(1, battery.getInt("headsetLeft"))
-        val noise = merged.getJSONObject(1)
-        assertEquals("key_transparent", noise.getString("option"))
+        assertEquals("key_transparent", merged.getJSONObject(1).getString("option"))
+        assertEquals("key_open", merged.getJSONObject(2).getString("option"))
+        assertEquals("key_start_ring", merged.getJSONObject(3).getString("option"))
     }
 
     @Test
@@ -101,6 +112,39 @@ class OriginConnectCenterPayloadsTest {
         assertNull(OriginConnectCenterPayloads.parseNoiseDispatch("not-json"))
         assertNotNull(OriginConnectCenterPayloads.batteryProperty(state))
         assertTrue(OriginConnectCenterPayloads.NOISE_SERVICE in OriginConnectCenterPayloads.NOISE_SERVICES)
+        assertEquals(
+            listOf("twsconn_noice_reduction", "bluetooth_spatial_audio", "vdfs_find_earphone"),
+            OriginConnectCenterPayloads.ALL_SERVICES,
+        )
+        assertEquals(
+            listOf("key_close", "key_open"),
+            OriginConnectCenterPayloads.SPATIAL_OPTIONS,
+        )
+        assertEquals(
+            "AA:BB:CC:DD:EE:FF" to true,
+            OriginConnectCenterPayloads.parseSpatialDispatch(
+                """{"serviceId":"bluetooth_spatial_audio","deviceId":"aa:bb:cc:dd:ee:ff","option":"key_open"}""",
+            ),
+        )
+        assertEquals(
+            "AA:BB:CC:DD:EE:FF" to false,
+            OriginConnectCenterPayloads.parseSpatialDispatch(
+                """{"serviceId":"bluetooth_spatial_audio","deviceId":"AA:BB:CC:DD:EE:FF","option":"key_close"}""",
+            ),
+        )
+        assertNull(OriginConnectCenterPayloads.parseSpatialDispatch("""{"serviceId":"bluetooth_spatial_audio","deviceId":"AA","option":"bad"}"""))
+        assertEquals(
+            "AA:BB:CC:DD:EE:FF" to true,
+            OriginConnectCenterPayloads.parseFindDispatch(
+                """{"serviceId":"vdfs_find_earphone","deviceId":"aa:bb:cc:dd:ee:ff","option":"key_start_ring"}""",
+            ),
+        )
+        assertEquals(
+            "AA:BB:CC:DD:EE:FF" to false,
+            OriginConnectCenterPayloads.parseFindDispatch(
+                """{"serviceId":"vdfs_find_earphone","deviceId":"AA:BB:CC:DD:EE:FF","option":"key_stop_ring"}""",
+            ),
+        )
     }
 
     @Test
@@ -127,5 +171,14 @@ class OriginConnectCenterPayloadsTest {
         assertEquals(control.id, restored.id)
         assertEquals(BridgeAction.RECONNECT, restored.action)
         assertEquals(control.mac, restored.mac)
+    }
+
+    @Test
+    fun findEarphoneControlRoundTripsWithTargetMacAndFlag() {
+        val start = BridgeControl(mac = "AA:BB:CC:DD:EE:FF", action = BridgeAction.FIND_EARPHONE, value = 1)
+        val restored = parseControl(JSONObject(start.toJson().toString()))!!
+        assertEquals(BridgeAction.FIND_EARPHONE, restored.action)
+        assertEquals(1, restored.value)
+        assertEquals("AA:BB:CC:DD:EE:FF", restored.mac)
     }
 }

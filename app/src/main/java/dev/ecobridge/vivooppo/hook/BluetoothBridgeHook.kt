@@ -17,6 +17,9 @@ import android.os.Looper
 import android.os.SystemClock
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import dev.ecobridge.vivooppo.config.BridgeConfig
+import dev.ecobridge.vivooppo.ipc.A2dpCodecConstants
+import dev.ecobridge.vivooppo.ipc.A2dpCodecRequest
+import dev.ecobridge.vivooppo.ipc.A2dpCodecSnapshot
 import dev.ecobridge.vivooppo.ipc.BridgeAction
 import dev.ecobridge.vivooppo.ipc.BridgeClient
 import dev.ecobridge.vivooppo.ipc.BridgeControl
@@ -54,6 +57,10 @@ object BluetoothBridgeHook {
     private val disconnectChecks = HashMap<String, Runnable>()
     private var watchdogScheduled = false
     private var classLoaderRef: ClassLoader? = null
+    @Volatile private var lastCodecSnapshot: A2dpCodecSnapshot? = null
+    @Volatile private var lastSnapshot: EarbudSnapshot = EarbudSnapshot()
+    @Volatile private var spatialFlowToken: Long = 0L
+    @Volatile private var pendingPostReconnectSpatialMode: Int? = null
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
@@ -103,6 +110,7 @@ object BluetoothBridgeHook {
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothA2dpController.ACTION_CODEC_CONFIG_CHANGED)
             addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BridgeProvider.ACTION_CONTROL)
@@ -150,6 +158,24 @@ object BluetoothBridgeHook {
                 disconnectChecks.remove(AudioProfileTracker.normalize(device.address))?.let(main::removeCallbacks)
                 maybeStart(device)
             }
+            BluetoothA2dpController.ACTION_CODEC_CONFIG_CHANGED -> {
+                val device = intent.bluetoothDevice() ?: return
+                val mac = AudioProfileTracker.normalize(device.address) ?: return
+                if (!AudioProfileTracker.matchesDisconnectCandidate(mac, activeMac, lastKnownMac, BridgeClient.getState(context)?.mac)) {
+                    return
+                }
+                val rawStatus = runCatching {
+                    intent.extras?.get(BluetoothA2dpController.EXTRA_CODEC_STATUS)
+                }.getOrNull()
+                val snap = BluetoothA2dpController.parseCodecStatus(rawStatus)
+                    ?: BluetoothA2dpController.readCodecSnapshot(classLoaderRef, device)
+                    ?: return
+                lastCodecSnapshot = snap
+                BridgeLog.info(TAG, "A2DP codec changed: ${snap.summaryShort()}")
+                if (activeMac == mac) {
+                    publish(context, lastSnapshot, connected = true, transport = "CONNECTED", macOverride = mac)
+                }
+            }
             BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                 val device = intent.bluetoothDevice() ?: return
                 val mac = AudioProfileTracker.normalize(device.address) ?: return
@@ -174,6 +200,14 @@ object BluetoothBridgeHook {
                     BluetoothProfile.STATE_CONNECTED -> {
                         disconnectChecks.remove(mac)?.let(main::removeCallbacks)
                         audioProfiles.update(mac, profile, connected = true)
+                        if (profile == AudioProfileTracker.Profile.A2DP) {
+                            BluetoothA2dpController.readCodecSnapshot(classLoaderRef, device)?.let { snap ->
+                                lastCodecSnapshot = snap
+                                if (activeMac == mac) {
+                                    publish(context, lastSnapshot, connected = true, transport = "CONNECTED", macOverride = mac)
+                                }
+                            }
+                        }
                         maybeStart(device)
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
@@ -566,11 +600,22 @@ object BluetoothBridgeHook {
 
     @Synchronized
     private fun onSessionReady(thread: ConnectionThread) {
-        val token = thread.reclaimToken ?: return
-        if (token == reconnectToken && reconnectMac == thread.mac) {
+        val token = thread.reclaimToken
+        if (token != null && token == reconnectToken && reconnectMac == thread.mac) {
             reconnectUntil = 0L
             reconnectMac = null
             BridgeLog.info(TAG, "manual reconnect succeeded for ${thread.mac}")
+        }
+        val pendingMode = pendingPostReconnectSpatialMode
+        if (pendingMode != null && activeMac == thread.mac) {
+            val flowToken = spatialFlowToken
+            pendingPostReconnectSpatialMode = null
+            main.postDelayed({
+                if (flowToken == spatialFlowToken && activeMac == thread.mac) {
+                    activeSession?.requestSpatialAudioMode(pendingMode)
+                    BridgeLog.info(TAG, "spatial flow: re-applied mode=$pendingMode after RFCOMM reconnect")
+                }
+            }, 350L)
         }
     }
 
@@ -589,12 +634,21 @@ object BluetoothBridgeHook {
         macOverride: String? = null,
     ) {
         val snap = snapshot ?: EarbudSnapshot()
+        if (connected) lastSnapshot = snap
         val mac = macOverride ?: activeMac ?: return
         lastKnownMac = mac
-        val name = runCatching {
+        val device = runCatching {
             (app?.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
-                ?.adapter?.getRemoteDevice(mac)?.name
-        }.getOrNull() ?: activeThread?.displayName?.takeIf { it.isNotBlank() } ?: mac
+                ?.adapter?.getRemoteDevice(mac)
+        }.getOrNull()
+        val name = runCatching { device?.name }.getOrNull()
+            ?: activeThread?.displayName?.takeIf { it.isNotBlank() } ?: mac
+        val codec = if (connected && device != null) {
+            BluetoothA2dpController.readCodecSnapshot(classLoaderRef, device)?.also { lastCodecSnapshot = it }
+                ?: lastCodecSnapshot
+        } else {
+            lastCodecSnapshot
+        }
         val state = BridgeState(
             mac = mac,
             name = name,
@@ -605,6 +659,8 @@ object BluetoothBridgeHook {
             noiseMode = snap.noiseMode,
             spatialAudioMode = snap.spatialAudioMode,
             gameModeEnabled = snap.gameModeEnabled,
+            hiResEnabled = snap.hiResEnabled,
+            a2dpCodec = codec,
             connected = connected,
             transport = transport,
             updatedAt = System.currentTimeMillis(),
@@ -636,10 +692,70 @@ object BluetoothBridgeHook {
                 }
                 continue
             }
+            if (control.action == BridgeAction.FIND_EARPHONE) {
+                val target = control.mac.trim().uppercase().ifEmpty {
+                    activeMac ?: lastKnownMac ?: BridgeClient.getState(ctx)?.mac.orEmpty()
+                }
+                if (control.value == 0) {
+                    FindEarphoneRinger.stop(notify = false)
+                    if (target.isNotEmpty()) VivoBatteryHelperBridge.reportFindState(target, false)
+                    BridgeClient.ackControl(ctx, control.id)
+                    BridgeLog.info(TAG, "find earphone STOP for $target")
+                } else {
+                    val live = BridgeClient.getState(ctx)
+                    val isConnected = live?.connected == true &&
+                        (target.isEmpty() || live.mac.equals(target, ignoreCase = true))
+                    if (isConnected) {
+                        val ringMac = target.ifEmpty { live!!.mac }
+                        FindEarphoneRinger.start { ringing ->
+                            VivoBatteryHelperBridge.reportFindState(ringMac, ringing)
+                        }
+                        BridgeClient.ackControl(ctx, control.id)
+                        BridgeLog.info(TAG, "find earphone START for $ringMac")
+                    } else {
+                        BridgeClient.ackControl(ctx, control.id)
+                        BridgeLog.info(TAG, "find earphone START ignored: device disconnected")
+                    }
+                }
+                continue
+            }
+            if (control.action == BridgeAction.SET_A2DP_CODEC) {
+                val targetMac = control.mac.trim().uppercase().ifEmpty {
+                    activeMac ?: lastKnownMac ?: BridgeClient.getState(ctx)?.mac.orEmpty()
+                }
+                val req = A2dpCodecRequest.fromJson(control.payload)
+                val device = getRemoteDevice(ctx, targetMac)
+                if (req != null && device != null) {
+                    val current = BluetoothA2dpController.readCodecSnapshot(classLoaderRef, device) ?: lastCodecSnapshot
+                    val ok = BluetoothA2dpController.applyCodecConfig(classLoaderRef, device, req, current)
+                    BridgeClient.ackControl(ctx, control.id)
+                    if (ok) {
+                        main.postDelayed({
+                            BluetoothA2dpController.readCodecSnapshot(classLoaderRef, device)?.let { fresh ->
+                                lastCodecSnapshot = fresh
+                                publish(ctx, lastSnapshot, connected = activeMac == targetMac, transport = if (activeMac == targetMac) "CONNECTED" else "DISCONNECTED", macOverride = targetMac)
+                            }
+                        }, 700L)
+                    }
+                } else {
+                    BridgeClient.ackControl(ctx, control.id)
+                    BridgeLog.info(TAG, "A2DP codec request ignored: invalid payload or device")
+                }
+                continue
+            }
+            if (control.action == BridgeAction.A2DP_RECONNECT) {
+                val targetMac = control.mac.trim().uppercase().ifEmpty {
+                    activeMac ?: lastKnownMac ?: BridgeClient.getState(ctx)?.mac.orEmpty()
+                }
+                val device = getRemoteDevice(ctx, targetMac)
+                BridgeClient.ackControl(ctx, control.id)
+                if (device != null) triggerA2dpReconnect(device)
+                continue
+            }
             val session = activeSession ?: continue
             val mac = activeMac ?: continue
             if (control.mac.isNotEmpty() && !control.mac.equals(mac, ignoreCase = true)) continue
-            val accepted = runCatching { executeControl(session, control) }.getOrDefault(false)
+            val accepted = runCatching { executeControl(ctx, mac, session, control) }.getOrDefault(false)
             if (accepted) {
                 BridgeClient.ackControl(ctx, control.id)
                 BridgeLog.info(TAG, "control accepted ${control.action} value=${control.value}")
@@ -647,7 +763,12 @@ object BluetoothBridgeHook {
         }
     }
 
-    private fun executeControl(session: BridgeSession, control: BridgeControl): Boolean {
+    private fun executeControl(
+        ctx: Context,
+        mac: String,
+        session: BridgeSession,
+        control: BridgeControl,
+    ): Boolean {
         return when (control.action) {
             BridgeAction.SET_NOISE -> {
                 val mode = NoiseMode.fromVivoWire(control.value) ?: return false
@@ -656,7 +777,12 @@ object BluetoothBridgeHook {
             }
             BridgeAction.SET_SPATIAL -> {
                 if (control.value !in 0..2) return false
-                session.requestSpatialAudioMode(control.value)
+                startSpatialAudioFlow(ctx, mac, control.value)
+                true
+            }
+            BridgeAction.SET_HI_RES -> {
+                val enable = control.value != 0
+                startManualHiResFlow(ctx, mac, enable)
                 true
             }
             BridgeAction.SET_GAME -> {
@@ -665,10 +791,241 @@ object BluetoothBridgeHook {
             }
             BridgeAction.REFRESH -> {
                 session.requestRefresh()
+                getRemoteDevice(ctx, mac)?.let { dev ->
+                    BluetoothA2dpController.readCodecSnapshot(classLoaderRef, dev)?.let { snap ->
+                        lastCodecSnapshot = snap
+                        publish(ctx, lastSnapshot, connected = activeMac == mac, transport = "CONNECTED", macOverride = mac)
+                    }
+                }
                 true
             }
-            BridgeAction.RECONNECT -> false
+            BridgeAction.RECONNECT,
+            BridgeAction.FIND_EARPHONE,
+            BridgeAction.SET_A2DP_CODEC,
+            BridgeAction.A2DP_RECONNECT,
+            -> false
         }
+    }
+
+    private fun getRemoteDevice(ctx: Context, mac: String): BluetoothDevice? {
+        if (mac.isBlank()) return null
+        val adapter = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return null
+        return runCatching { adapter.getRemoteDevice(mac) }.getOrNull()
+    }
+
+    private fun triggerA2dpReconnect(device: BluetoothDevice, onConnectedCheck: (() -> Unit)? = null) {
+        BridgeLog.info(TAG, "A2DP codec reconnect start")
+        BluetoothA2dpController.disconnectA2dp(classLoaderRef, device)
+        main.postDelayed({
+            BluetoothA2dpController.connectA2dp(classLoaderRef, device)
+            onConnectedCheck?.invoke()
+        }, A2DP_RECONNECT_GAP_MS)
+    }
+
+    /**
+     * Automates mutual exclusion between Spatial Audio (0x0422) and Hi-Res (0x0403 [0x18]):
+     * - Enable (mode 1/2): Hi-Res OFF -> Spatial ON -> A2DP reconnect -> verify/force AAC.
+     * - Disable (mode 0): Spatial OFF -> Hi-Res ON -> A2DP reconnect -> LHDC V5 96kHz 24bit.
+     */
+    private fun startSpatialAudioFlow(ctx: Context, mac: String, mode: Int) {
+        val token = ++spatialFlowToken
+        pendingPostReconnectSpatialMode = null
+        val device = getRemoteDevice(ctx, mac)
+
+        if (mode > 0) {
+            BridgeLog.info(TAG, "spatial flow: 开启空间音频 (关 Hi-Res -> 开空间 -> 重连确认 AAC)")
+            activeSession?.requestHiRes(false)
+            main.postDelayed({
+                if (token != spatialFlowToken) return@postDelayed
+                activeSession?.requestSpatialAudioMode(mode)
+            }, SPATIAL_STEP_DELAY_MS)
+            main.postDelayed({
+                if (token != spatialFlowToken || device == null) return@postDelayed
+                val snap = BluetoothA2dpController.readCodecSnapshot(classLoaderRef, device) ?: lastCodecSnapshot
+                snap?.findAacCapability()?.let { aac ->
+                    val req = A2dpCodecRequest(
+                        codecType = aac.codecType,
+                        sampleRateMask = aac.defaultSampleRateMask(44100),
+                        bitsPerSampleMask = aac.defaultBitsMask(16),
+                        channelModeMask = aac.preferredChannelMode(),
+                    )
+                    BluetoothA2dpController.applyCodecConfig(classLoaderRef, device, req, snap)
+                }
+                pendingPostReconnectSpatialMode = mode
+                triggerA2dpReconnect(device) {
+                    verifyAacAfterReconnect(ctx, mac, device, mode, token, attempt = 0)
+                }
+            }, SPATIAL_RECONNECT_START_MS)
+        } else {
+            BridgeLog.info(TAG, "spatial flow: 关闭空间音频 (关空间 -> 开 Hi-Res -> 等待上线检查状态)")
+            activeSession?.requestSpatialAudioMode(0)
+            enableHiResWithRetryAndCheckOnline(ctx, mac, device, token, attempt = 0)
+        }
+    }
+
+    private fun startManualHiResFlow(ctx: Context, mac: String, enable: Boolean) {
+        val token = ++spatialFlowToken
+        pendingPostReconnectSpatialMode = null
+        val device = getRemoteDevice(ctx, mac)
+        if (enable) {
+            if (lastSnapshot.spatialAudioMode > 0) {
+                BridgeLog.info(TAG, "Hi-Res: 手动开启 (先关空间音频 -> 开 Hi-Res -> 等待上线)")
+                activeSession?.requestSpatialAudioMode(0)
+                enableHiResWithRetryAndCheckOnline(ctx, mac, device, token, attempt = 0)
+            } else {
+                BridgeLog.info(TAG, "Hi-Res: 手动开启")
+                activeSession?.requestHiRes(true)
+                main.postDelayed({
+                    if (token != spatialFlowToken) return@postDelayed
+                    if (lastSnapshot.hiResEnabled != true) {
+                        enableHiResWithRetryAndCheckOnline(ctx, mac, device, token, attempt = 1)
+                    } else if (device != null) {
+                        verifyOnlineStatusAfterReconnect(ctx, mac, device, token, attempt = 0)
+                    }
+                }, 900L)
+            }
+        } else {
+            BridgeLog.info(TAG, "Hi-Res: 手动关闭")
+            activeSession?.requestHiRes(false)
+            if (device != null) {
+                main.postDelayed({
+                    if (token != spatialFlowToken) return@postDelayed
+                    BluetoothA2dpController.readCodecSnapshot(classLoaderRef, device)?.let { snap ->
+                        lastCodecSnapshot = snap
+                        publish(ctx, lastSnapshot, connected = activeMac == mac, transport = if (activeMac == mac) "CONNECTED" else "DISCONNECTED", macOverride = mac)
+                    }
+                }, 2200L)
+            }
+        }
+    }
+
+    private fun enableHiResWithRetryAndCheckOnline(
+        ctx: Context,
+        mac: String,
+        device: BluetoothDevice?,
+        token: Long,
+        attempt: Int,
+    ) {
+        val waitMs = if (attempt == 0) 1100L else 950L
+        main.postDelayed({
+            if (token != spatialFlowToken) return@postDelayed
+            if (lastSnapshot.hiResEnabled == true) {
+                BridgeLog.info(TAG, "spatial flow: Hi-Res 已开启，等待上线检查状态")
+                if (device != null) {
+                    verifyOnlineStatusAfterReconnect(ctx, mac, device, token, attempt = 0)
+                }
+                return@postDelayed
+            }
+            if (attempt >= 3) {
+                BridgeLog.info(TAG, "spatial flow: Hi-Res 开启未确认，检查当前状态")
+                if (device != null) {
+                    verifyOnlineStatusAfterReconnect(ctx, mac, device, token, attempt = 0)
+                }
+                return@postDelayed
+            }
+            BridgeLog.info(TAG, "spatial flow: 发送开启 Hi-Res (尝试 ${attempt + 1}/3)")
+            activeSession?.requestHiRes(true)
+            // Check 0x810D readback after 850 ms before checking online state or retrying.
+            main.postDelayed({
+                if (token != spatialFlowToken) return@postDelayed
+                if (lastSnapshot.hiResEnabled == true) {
+                    BridgeLog.info(TAG, "spatial flow: Hi-Res 已开启，等待上线检查状态")
+                    if (device != null) {
+                        verifyOnlineStatusAfterReconnect(ctx, mac, device, token, attempt = 0)
+                    }
+                } else {
+                    enableHiResWithRetryAndCheckOnline(ctx, mac, device, token, attempt + 1)
+                }
+            }, 850L)
+        }, waitMs)
+    }
+
+    private fun verifyAacAfterReconnect(
+        ctx: Context,
+        mac: String,
+        device: BluetoothDevice,
+        mode: Int,
+        token: Long,
+        attempt: Int,
+    ) {
+        val delayMs = if (attempt == 0) 2400L else 1800L
+        main.postDelayed({
+            if (token != spatialFlowToken) return@postDelayed
+            if (!BluetoothA2dpController.isConnected(classLoaderRef, device)) {
+                if (attempt < 4) {
+                    verifyAacAfterReconnect(ctx, mac, device, mode, token, attempt + 1)
+                } else {
+                    BridgeLog.info(TAG, "spatial flow: 重连超时，未检测到 A2DP 连接")
+                }
+                return@postDelayed
+            }
+            val snap = BluetoothA2dpController.readCodecSnapshot(classLoaderRef, device)
+            if (snap != null) lastCodecSnapshot = snap
+            if (snap != null && snap.isAac) {
+                BridgeLog.info(TAG, "spatial flow: 已确认编码 ${snap.summaryShort()}")
+                activeSession?.requestSpatialAudioMode(mode)
+                pendingPostReconnectSpatialMode = null
+                publish(ctx, lastSnapshot, connected = activeMac == mac, transport = "CONNECTED", macOverride = mac)
+            } else if (attempt < 3 && snap != null) {
+                snap.findAacCapability()?.let { aac ->
+                    val req = A2dpCodecRequest(
+                        codecType = aac.codecType,
+                        sampleRateMask = aac.defaultSampleRateMask(44100),
+                        bitsPerSampleMask = aac.defaultBitsMask(16),
+                        channelModeMask = aac.preferredChannelMode(),
+                    )
+                    BluetoothA2dpController.applyCodecConfig(classLoaderRef, device, req, snap)
+                }
+                verifyAacAfterReconnect(ctx, mac, device, mode, token, attempt + 1)
+            } else {
+                BridgeLog.info(TAG, "spatial flow: 当前编码仍为 ${snap?.summaryShort() ?: "未知"}")
+                pendingPostReconnectSpatialMode = null
+                publish(ctx, lastSnapshot, connected = activeMac == mac, transport = "CONNECTED", macOverride = mac)
+            }
+        }, delayMs)
+    }
+
+    private fun verifyOnlineStatusAfterReconnect(
+        ctx: Context,
+        mac: String,
+        device: BluetoothDevice,
+        token: Long,
+        attempt: Int,
+    ) {
+        val delayMs = if (attempt == 0) 2400L else 1800L
+        main.postDelayed({
+            if (token != spatialFlowToken) return@postDelayed
+            if (!BluetoothA2dpController.isConnected(classLoaderRef, device) || activeSession == null) {
+                if (attempt < 5) {
+                    verifyOnlineStatusAfterReconnect(ctx, mac, device, token, attempt + 1)
+                } else {
+                    BridgeLog.info(TAG, "spatial flow: 等待上线超时，未检测到完整连接")
+                }
+                return@postDelayed
+            }
+            val snap = BluetoothA2dpController.readCodecSnapshot(classLoaderRef, device)
+            if (snap != null) lastCodecSnapshot = snap
+            // Keep default sample rate/bit depth untouched (Enco X3 defaults to LHDC V5 48k/24bit with Hi-Res on).
+            if (snap != null && !snap.isLhdcV5 && attempt < 3) {
+                snap.findLhdcV5Capability()?.let { lhdc ->
+                    val req = A2dpCodecRequest(
+                        codecType = lhdc.codecType,
+                        sampleRateMask = lhdc.defaultSampleRateMask(48000),
+                        bitsPerSampleMask = lhdc.defaultBitsMask(24),
+                        channelModeMask = lhdc.preferredChannelMode(),
+                    )
+                    BluetoothA2dpController.applyCodecConfig(classLoaderRef, device, req, snap)
+                }
+                verifyOnlineStatusAfterReconnect(ctx, mac, device, token, attempt + 1)
+                return@postDelayed
+            }
+            activeSession?.requestRefresh()
+            BridgeLog.info(
+                TAG,
+                "spatial flow: 上线检查完成 codec=${snap?.summaryShort() ?: "未知"} hiRes=${lastSnapshot.hiResEnabled}（未自动改采样率）",
+            )
+            publish(ctx, lastSnapshot, connected = activeMac == mac, transport = "CONNECTED", macOverride = mac)
+        }, delayMs)
     }
 
     private const val CONNECT_TIMEOUT_MS = 10_000L
@@ -676,4 +1033,7 @@ object BluetoothBridgeHook {
     private const val RECONNECT_RETRY_DELAY_MS = 800L
     private const val PROFILE_CHECK_DELAY_MS = 800L
     private const val RECONCILE_INTERVAL_MS = 15_000L
+    private const val SPATIAL_STEP_DELAY_MS = 350L
+    private const val SPATIAL_RECONNECT_START_MS = 800L
+    private const val A2DP_RECONNECT_GAP_MS = 1500L
 }

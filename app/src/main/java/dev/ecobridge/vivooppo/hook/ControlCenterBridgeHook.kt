@@ -281,7 +281,11 @@ object ControlCenterBridgeHook {
     private fun currentState(mac: String): BridgeState? {
         val context = RuntimeSupport.currentApplication()
             ?: return stateCache[mac.uppercase()]?.takeIf { it.connected }
-        val fresh = BridgeClient.getState(context)?.takeIf { it.connected } ?: return null
+        val fresh = BridgeClient.getState(context)
+        if (fresh == null || !fresh.connected) {
+            stateCache.clear()
+            return null
+        }
         stateCache[fresh.mac.uppercase()] = fresh
         return fresh.takeIf { it.mac.equals(mac, ignoreCase = true) }
     }

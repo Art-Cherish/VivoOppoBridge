@@ -58,6 +58,19 @@ object VivoBatteryHelperBridge {
             val state = currentState(mac) ?: return@hookAfter
             param.result = OriginConnectCenterPayloads.mergePropertyJson(param.result as? String, state)
         }
+        hookBefore(observer, "onGetDeviceConnection", String::class.java) { param ->
+            val mac = param.args.getOrNull(0) as? String ?: return@hookBefore
+            if (currentState(mac) != null) return@hookBefore
+            val ctx = RuntimeSupport.currentApplication()
+            val stored = ctx?.let(BridgeClient::getState)
+            val isOurDisconnectedTarget =
+                (stored != null && !stored.connected && stored.mac.equals(mac, ignoreCase = true)) ||
+                    (hasRecord(mac) && dev.ecobridge.vivooppo.config.BridgeConfig.isConfirmedMac(mac))
+            if (!isOurDisconnectedTarget) return@hookBefore
+            disconnect(mac)
+            param.result = ""
+            BridgeLog.info(TAG, "onGetDeviceConnection forced offline for $mac")
+        }
         hookBefore(observer, "onServiceDispatch", String::class.java, serviceCallbackClass(loader)) { param ->
             val json = param.args.getOrNull(0) as? String ?: return@hookBefore
             val reconnectMac = OriginConnectCenterPayloads.parseConnectDispatch(json)
@@ -203,19 +216,58 @@ object VivoBatteryHelperBridge {
         }
     }
 
+    fun hasRecord(mac: String): Boolean = runCatching {
+        val loader = classLoader ?: return false
+        val helperType = loader.loadClass(helperClass)
+        val helper = helperType.getMethod("getInstance").invoke(null) ?: return false
+        @Suppress("UNCHECKED_CAST")
+        val map = field(helper, "mDeviceBatteryRecordMap") as? Map<BluetoothDevice, Any> ?: return false
+        map.keys.any { it.address.equals(mac, ignoreCase = true) }
+    }.getOrDefault(false)
+
     private fun disconnect(mac: String) {
         runCatching {
             val loader = classLoader ?: return
             val helperType = loader.loadClass(helperClass)
             val helper = helperType.getMethod("getInstance").invoke(null) ?: return
-            val map = field(helper, "mDeviceBatteryRecordMap") as? MutableMap<BluetoothDevice, Any> ?: return
-            val device = map.keys.firstOrNull { it.address.equals(mac, ignoreCase = true) } ?: return
-            val connector = field(helper, "mConnbaseConnector") ?: return
-            map.remove(device)
-            connector.javaClass
-                .getMethod("reportDeviceStatus", BluetoothDevice::class.java, Boolean::class.javaPrimitiveType)
-                .invoke(connector, device, false)
-            BridgeLog.info(TAG, "reportDeviceStatus(false) for $mac")
+            val adapter = (field(helper, "mBluetoothAdapter") as? BluetoothAdapter)
+                ?: BluetoothAdapter.getDefaultAdapter()
+            @Suppress("UNCHECKED_CAST")
+            val map = field(helper, "mDeviceBatteryRecordMap") as? MutableMap<BluetoothDevice, Any>
+            val normalized = mac.trim().uppercase()
+            val device = map?.keys?.firstOrNull { it.address.equals(normalized, ignoreCase = true) }
+                ?: adapter?.getRemoteDevice(normalized)
+                ?: return
+            val record = map?.get(device)
+            if (record != null) {
+                val recordType = loader.loadClass(recordClass)
+                runCatching { setInt(record, recordType, "mLeftBattery", -1) }
+                runCatching { setInt(record, recordType, "mRightBattery", -1) }
+                runCatching { setInt(record, recordType, "mCaseBattery", -1) }
+                runCatching { setInt(record, recordType, "mChargeStatus", 0) }
+                runCatching {
+                    recordType.getDeclaredField("mIsBind").apply { isAccessible = true }.setBoolean(record, false)
+                }
+            }
+            val connector = field(helper, "mConnbaseConnector")
+            if (connector != null) {
+                // Ensure reportDeviceStatus(device, false) emits a valid usingState.serviceId
+                // even after com.android.bluetooth restarted (matching VivoBatteryHelper smali).
+                @Suppress("UNCHECKED_CAST")
+                val lastServiceMap = runCatching {
+                    field(connector, "mDeviceLastServiceId") as? MutableMap<String, String>
+                }.getOrNull()
+                val deviceKey = device.address.uppercase()
+                if (lastServiceMap != null && !lastServiceMap.containsKey(deviceKey)) {
+                    lastServiceMap[deviceKey] = "connect_center_headset_using"
+                }
+                connector.javaClass
+                    .getMethod("reportDeviceStatus", BluetoothDevice::class.java, Boolean::class.javaPrimitiveType)
+                    .invoke(connector, device, false)
+                lastServiceMap?.remove(deviceKey)
+            }
+            map?.remove(device)
+            BridgeLog.info(TAG, "reportDeviceStatus(false) for $normalized (hadRecord=${record != null})")
         }.onFailure { BridgeLog.warn(TAG, "VivoBatteryHelper disconnect failed for $mac", it) }
     }
 

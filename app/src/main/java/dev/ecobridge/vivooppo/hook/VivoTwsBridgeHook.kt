@@ -134,7 +134,7 @@ object VivoTwsBridgeHook {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (param.result == true) return
                     val device = runCatching { getDevice.invoke(param.thisObject) as? BluetoothDevice }.getOrNull()
-                    if (device != null && isTargetDevice(device)) param.result = true
+                    if (device != null && currentState(device.address) != null) param.result = true
                 }
             })
         }
@@ -278,7 +278,7 @@ object VivoTwsBridgeHook {
                 XposedBridge.hookMethod(isConnected, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (param.result == true) return
-                        if (isSupportedMac(param.args.getOrNull(0) as? String)) param.result = true
+                        if (currentState(param.args.getOrNull(0) as? String) != null) param.result = true
                     }
                 })
             }

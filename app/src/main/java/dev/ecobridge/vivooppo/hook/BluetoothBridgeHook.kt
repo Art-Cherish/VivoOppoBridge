@@ -50,10 +50,24 @@ object BluetoothBridgeHook {
     private var reconnectToken: Long = 0L
     @Volatile private var reconnectMac: String? = null
     @Volatile private var reconnectUntil: Long = 0L
+    private val audioProfiles = AudioProfileTracker()
+    private val disconnectChecks = HashMap<String, Runnable>()
+    private var watchdogScheduled = false
+    private var classLoaderRef: ClassLoader? = null
+
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            watchdogScheduled = false
+            runCatching { reconcileConnectionState("watchdog") }
+                .onFailure { BridgeLog.warn(TAG, "watchdog reconcile failed", it) }
+            scheduleWatchdogIfNeeded()
+        }
+    }
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
         BridgeLog.info(TAG, "Bluetooth hook loading")
         pendingClassLoader = lpparam.classLoader
+        classLoaderRef = lpparam.classLoader
         main.postDelayed({ trySetup() }, 1200L)
     }
 
@@ -115,35 +129,67 @@ object BluetoothBridgeHook {
                 BridgeLog.info(TAG, "settings changed enabled=${settings.enabled} target=${settings.targetMac}")
                 if (!settings.enabled) {
                     cancelReconnectWindow()
-                    stopActive("disabled")
+                    disconnectTrackedDevices("disabled")
+                } else {
+                    scanConnectedProfiles()
                 }
-                else if (activeThread == null) scanConnectedProfiles()
             }
             BluetoothAdapter.ACTION_STATE_CHANGED -> {
                 val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
-                if (state == BluetoothAdapter.STATE_OFF) {
+                if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
                     cancelReconnectWindow()
-                    stopActive("bluetooth off")
+                    audioProfiles.clear()
+                    clearDisconnectChecks()
+                    disconnectTrackedDevices(if (state == BluetoothAdapter.STATE_TURNING_OFF) "bluetooth turning off" else "bluetooth off")
                 }
                 if (state == BluetoothAdapter.STATE_ON) main.postDelayed({ scanConnectedProfiles() }, 800L)
             }
             BluetoothDevice.ACTION_ACL_CONNECTED -> {
                 val device = intent.bluetoothDevice() ?: return
                 BridgeLog.info(TAG, "ACL connected ${device.address}")
+                disconnectChecks.remove(AudioProfileTracker.normalize(device.address))?.let(main::removeCallbacks)
                 maybeStart(device)
             }
             BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                 val device = intent.bluetoothDevice() ?: return
-                if (device.address.equals(activeMac, ignoreCase = true)) {
-                    BridgeLog.info(TAG, "ACL disconnected ${device.address}")
-                    stopActive("acl disconnected")
+                val mac = AudioProfileTracker.normalize(device.address) ?: return
+                val persisted = BridgeClient.getState(context)?.takeIf { it.connected }?.mac
+                val hasRecord = VivoBatteryHelperBridge.hasRecord(mac) && BridgeConfig.isConfirmedMac(mac)
+                if (hasRecord || AudioProfileTracker.matchesDisconnectCandidate(mac, activeMac, lastKnownMac, persisted)) {
+                    BridgeLog.info(TAG, "ACL disconnected $mac")
+                    finishDisconnect(mac, "acl disconnected")
                 }
             }
             BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
             BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
                 val device = intent.bluetoothDevice() ?: return
+                val mac = AudioProfileTracker.normalize(device.address) ?: return
                 val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
-                if (state == BluetoothProfile.STATE_CONNECTED) maybeStart(device)
+                val profile = if (action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
+                    AudioProfileTracker.Profile.A2DP
+                } else {
+                    AudioProfileTracker.Profile.HEADSET
+                }
+                when (state) {
+                    BluetoothProfile.STATE_CONNECTED -> {
+                        disconnectChecks.remove(mac)?.let(main::removeCallbacks)
+                        audioProfiles.update(mac, profile, connected = true)
+                        maybeStart(device)
+                    }
+                    BluetoothProfile.STATE_DISCONNECTED -> {
+                        audioProfiles.update(mac, profile, connected = false)
+                        val persisted = BridgeClient.getState(context)?.takeIf { it.connected }?.mac
+                        val tracked = (VivoBatteryHelperBridge.hasRecord(mac) && BridgeConfig.isConfirmedMac(mac)) ||
+                            AudioProfileTracker.matchesDisconnectCandidate(mac, activeMac, lastKnownMac, persisted)
+                        if (!tracked) return
+                        if (audioProfiles.bothDisconnected(mac)) {
+                            BridgeLog.info(TAG, "Both A2DP/HFP disconnected for $mac")
+                            finishDisconnect(mac, "profiles disconnected")
+                        } else if (audioProfiles.shouldVerifyRemainingProfile(mac, profile)) {
+                            verifyRemainingProfile(context, device, audioProfiles.otherProfile(profile))
+                        }
+                    }
+                }
             }
         }
     }
@@ -153,27 +199,162 @@ object BluetoothBridgeHook {
         getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
 
     @Suppress("DEPRECATION")
+    private fun queryConnectedProfileMacs(ctx: Context): Pair<Boolean, Set<String>> {
+        val connected = HashSet<String>()
+        var queriedAny = false
+        val loader = classLoaderRef
+        if (loader != null) {
+            for ((clsName, getter) in listOf(
+                "com.android.bluetooth.hfp.HeadsetService" to "getHeadsetService",
+                "com.android.bluetooth.a2dp.A2dpService" to "getA2dpService",
+            )) {
+                runCatching {
+                    val svc = loader.loadClass(clsName).getMethod(getter).invoke(null) ?: return@runCatching
+                    @Suppress("UNCHECKED_CAST")
+                    val devices = svc.javaClass.getMethod("getConnectedDevices").invoke(svc) as? List<BluetoothDevice>
+                    if (devices != null) {
+                        queriedAny = true
+                        devices.forEach { d -> AudioProfileTracker.normalize(d.address)?.let(connected::add) }
+                    }
+                }
+            }
+        }
+        val manager = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = manager?.adapter
+        if (!queriedAny && adapter != null) {
+            val bonded = runCatching { adapter.bondedDevices }.getOrNull().orEmpty()
+            var anyAclProbe = false
+            for (device in bonded) {
+                val isConn = runCatching {
+                    device.javaClass.getMethod("isConnected").invoke(device) as? Boolean
+                }.getOrNull()
+                if (isConn != null) {
+                    anyAclProbe = true
+                    if (isConn) AudioProfileTracker.normalize(device.address)?.let(connected::add)
+                }
+            }
+            if (anyAclProbe) queriedAny = true
+        }
+        return queriedAny to connected
+    }
+
+    @Suppress("DEPRECATION")
     private fun scanConnectedProfiles() {
         val ctx = app ?: return
         val settings = BridgeClient.getSettings(ctx)
-        if (!settings.enabled) return
-        val connected = HashSet<String>()
+        if (!settings.enabled) {
+            disconnectTrackedDevices("disabled")
+            return
+        }
         val manager = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val adapter = manager?.adapter
-        if (manager != null && adapter != null) {
-            runCatching {
-                val method = manager.javaClass.getMethod("getConnectedDevices", Int::class.javaPrimitiveType)
-                for (profile in listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP)) {
-                    @Suppress("UNCHECKED_CAST")
-                    val devices = method.invoke(manager, profile) as? List<BluetoothDevice> ?: emptyList()
-                    devices.forEach { connected += it.address.uppercase() }
-                }
-            }.onFailure { BridgeLog.warn(TAG, "getConnectedDevices unavailable", it) }
-            val bonded = runCatching { adapter.bondedDevices }.getOrNull().orEmpty()
-            for (device in bonded) {
-                if (device.address.uppercase() !in connected) continue
-                maybeStart(device)
+        val adapter = manager?.adapter ?: return
+        val (queried, connected) = queryConnectedProfileMacs(ctx)
+        if (queried) {
+            val persisted = BridgeClient.getState(ctx)?.takeIf { it.connected }?.mac
+            val stale = AudioProfileTracker.staleConnectedMac(activeMac, persisted, connected)
+            if (stale != null) {
+                BridgeLog.info(TAG, "Profile scan found stale connected state for $stale; disconnecting")
+                finishDisconnect(stale, "profile scan disconnected")
+            } else if (lastKnownMac != null &&
+                AudioProfileTracker.normalize(lastKnownMac) !in connected &&
+                VivoBatteryHelperBridge.hasRecord(lastKnownMac!!)
+            ) {
+                finishDisconnect(lastKnownMac!!, "stale record cleanup")
             }
+        }
+        val bonded = runCatching { adapter.bondedDevices }.getOrNull().orEmpty()
+        for (device in bonded) {
+            if (device.address.uppercase() !in connected) continue
+            maybeStart(device)
+        }
+        scheduleWatchdogIfNeeded()
+    }
+
+    private fun verifyRemainingProfile(
+        context: Context,
+        device: BluetoothDevice,
+        other: AudioProfileTracker.Profile,
+    ) {
+        val mac = AudioProfileTracker.normalize(device.address) ?: return
+        if (disconnectChecks.containsKey(mac)) return
+        val check = Runnable {
+            disconnectChecks.remove(mac)
+            val (queried, connected) = queryConnectedProfileMacs(context)
+            val aclConnected = runCatching {
+                device.javaClass.getMethod("isConnected").invoke(device) as? Boolean
+            }.getOrNull()
+            if (aclConnected == false || (queried && mac !in connected)) {
+                BridgeLog.info(TAG, "Verified disconnect for $mac (other=$other acl=$aclConnected queried=$queried)")
+                finishDisconnect(mac, "remaining profile disconnected")
+            }
+        }
+        disconnectChecks[mac] = check
+        main.postDelayed(check, PROFILE_CHECK_DELAY_MS)
+    }
+
+    private fun reconcileConnectionState(reason: String) {
+        val ctx = app ?: return
+        val adapter = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        val persisted = BridgeClient.getState(ctx)?.takeIf { it.connected }?.mac
+        val candidate = AudioProfileTracker.normalize(activeMac)
+            ?: AudioProfileTracker.normalize(persisted)
+            ?: AudioProfileTracker.normalize(lastKnownMac)?.takeIf { VivoBatteryHelperBridge.hasRecord(it) }
+            ?: return
+        if (adapter == null || !adapter.isEnabled) {
+            finishDisconnect(candidate, "$reason: bluetooth off")
+            return
+        }
+        val (queried, connected) = queryConnectedProfileMacs(ctx)
+        val device = runCatching { adapter.getRemoteDevice(candidate) }.getOrNull()
+        val aclConnected = device?.let {
+            runCatching { it.javaClass.getMethod("isConnected").invoke(it) as? Boolean }.getOrNull()
+        }
+        if (aclConnected == false || (queried && candidate !in connected)) {
+            BridgeLog.info(TAG, "Reconcile detected disconnect for $candidate ($reason, acl=$aclConnected, queried=$queried)")
+            finishDisconnect(candidate, "$reason disconnected")
+        }
+    }
+
+    private fun scheduleWatchdogIfNeeded() {
+        val ctx = app ?: return
+        if (watchdogScheduled) return
+        val hasCandidate = activeMac != null ||
+            BridgeClient.getState(ctx)?.connected == true ||
+            (lastKnownMac != null && VivoBatteryHelperBridge.hasRecord(lastKnownMac!!))
+        if (!hasCandidate) return
+        watchdogScheduled = true
+        main.postDelayed(watchdogRunnable, RECONCILE_INTERVAL_MS)
+    }
+
+    private fun clearDisconnectChecks() {
+        disconnectChecks.values.forEach(main::removeCallbacks)
+        disconnectChecks.clear()
+    }
+
+    private fun finishDisconnect(mac: String, reason: String) {
+        val normalized = AudioProfileTracker.normalize(mac) ?: return
+        disconnectChecks.remove(normalized)?.let(main::removeCallbacks)
+        audioProfiles.remove(normalized)
+        synchronized(this) {
+            if (AudioProfileTracker.normalize(activeMac) == normalized) {
+                stopActiveLocked(reason)
+                return
+            }
+        }
+        app?.let { publish(it, null, false, "DISCONNECTED", macOverride = normalized) }
+    }
+
+    private fun disconnectTrackedDevices(reason: String) {
+        val targets = LinkedHashSet<String>()
+        AudioProfileTracker.normalize(activeMac)?.let(targets::add)
+        AudioProfileTracker.normalize(lastKnownMac)?.let(targets::add)
+        app?.let { ctx ->
+            BridgeClient.getState(ctx)?.takeIf { it.connected }?.mac?.let {
+                AudioProfileTracker.normalize(it)?.let(targets::add)
+            }
+        }
+        for (mac in targets) {
+            finishDisconnect(mac, reason)
         }
     }
 
@@ -204,6 +385,7 @@ object BluetoothBridgeHook {
         activeMac = mac
         lastKnownMac = mac
         thread.start()
+        scheduleWatchdogIfNeeded()
     }
 
     private class ConnectionThread(
@@ -259,7 +441,7 @@ object BluetoothBridgeHook {
                         }
                     },
                     onStateChanged = { snapshot ->
-                        publish(ctx, snapshot, connected = true, transport = "CONNECTED")
+                        publishIfActive(this, ctx, snapshot)
                     },
                     logger = { message ->
                         if (settings.verboseLogging) BridgeLog.info("$TAG-Protocol", message)
@@ -271,7 +453,7 @@ object BluetoothBridgeHook {
                 }
                 onSessionReady(this)
                 finalTransport = "CONNECTED"
-                publish(ctx, session.snapshot(), connected = true, transport = "CONNECTED")
+                publishIfActive(this, ctx, session.snapshot())
                 session.begin()
                 drainPendingControls(null)
                 BridgeLog.info(TAG, "OPPO RFCOMM connected $mac")
@@ -289,13 +471,18 @@ object BluetoothBridgeHook {
                 if (!stopped) {
                     finalTransport = "ERROR"
                     BridgeLog.warn(TAG, "RFCOMM session failed for $mac", t)
-                    publish(ctx, null, false, "ERROR")
                 }
             } finally {
                 runCatching { socket?.close() }
                 onThreadFinished(this, ctx, finalTransport)
             }
         }
+    }
+
+    @Synchronized
+    private fun publishIfActive(thread: ConnectionThread, context: Context, snapshot: EarbudSnapshot) {
+        if (thread.stopped || activeThread !== thread) return
+        publish(context, snapshot, connected = true, transport = "CONNECTED", macOverride = thread.mac)
     }
 
     @Synchronized
@@ -487,4 +674,6 @@ object BluetoothBridgeHook {
     private const val CONNECT_TIMEOUT_MS = 10_000L
     private const val RECONNECT_WINDOW_MS = 25_000L
     private const val RECONNECT_RETRY_DELAY_MS = 800L
+    private const val PROFILE_CHECK_DELAY_MS = 800L
+    private const val RECONCILE_INTERVAL_MS = 15_000L
 }

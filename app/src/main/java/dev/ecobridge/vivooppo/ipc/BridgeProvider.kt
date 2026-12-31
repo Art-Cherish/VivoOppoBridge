@@ -56,6 +56,8 @@ class BridgeProvider : ContentProvider() {
                                 next,
                                 settings,
                             )
+                        } else {
+                            ConnectionPopupController.cancelPending(requireContext())
                         }
                     }
                     result.putBoolean("ok", true)

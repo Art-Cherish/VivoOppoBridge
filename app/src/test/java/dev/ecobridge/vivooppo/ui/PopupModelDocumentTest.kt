@@ -1,5 +1,7 @@
 package dev.ecobridge.vivooppo.ui
 
+import dev.ecobridge.vivooppo.ui.media.MediaFileClassifier
+
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,11 +77,11 @@ class PopupModelDocumentTest {
 
     @Test
     fun classifiesModelHeadersAndExtensions() {
-        assertEquals(PopupHeroMediaStore.MediaKind.MODEL, PopupHeroMediaStore.classifyMimeType("model/gltf-binary"))
-        assertEquals(PopupHeroMediaStore.MediaKind.MODEL, PopupHeroMediaStore.classifyFileName("encox3.glb"))
-        assertEquals(PopupHeroMediaStore.MediaKind.MODEL, PopupHeroMediaStore.classifyFileName("encox3.vfxms"))
-        assertTrue(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_MODEL_BYTES, PopupHeroMediaStore.MediaKind.MODEL))
-        assertFalse(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_MODEL_BYTES + 1L, PopupHeroMediaStore.MediaKind.MODEL))
+        assertEquals(MediaFileClassifier.MediaKind.MODEL, PopupHeroMediaStore.classifyMimeType("model/gltf-binary"))
+        assertEquals(MediaFileClassifier.MediaKind.MODEL, PopupHeroMediaStore.classifyFileName("encox3.glb"))
+        assertEquals(MediaFileClassifier.MediaKind.MODEL, PopupHeroMediaStore.classifyFileName("encox3.vfxms"))
+        assertTrue(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_MODEL_BYTES, MediaFileClassifier.MediaKind.MODEL))
+        assertFalse(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_MODEL_BYTES + 1L, MediaFileClassifier.MediaKind.MODEL))
 
         val tmpGlb = File.createTempFile("popup_test_", ".bin")
         val tmpVfxms = File.createTempFile("popup_test_", ".bin")

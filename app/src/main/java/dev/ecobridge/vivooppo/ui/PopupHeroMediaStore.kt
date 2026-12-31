@@ -6,19 +6,18 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.OpenableColumns
+import dev.ecobridge.vivooppo.ui.media.MediaFileClassifier
+import dev.ecobridge.vivooppo.ui.media.PopupPresetStore
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.util.Locale
 import kotlin.math.max
 
 /**
- * Stores optional user-supplied high-resolution product visuals strictly inside app-private
- * filesDir so nothing proprietary is bundled in the APK or committed to Git.
+ * Facade for app-private popup hero media slots (`FULL`, `EARBUDS`, `CASE`).
  *
- * Supports three independent slots:
- * - [Slot.FULL]: replaces the entire hero stage (e.g. a composite wide image or full opening MP4).
- * - [Slot.EARBUDS]: left turntable slot (transparent PNG / WebP / GIF / looping MP4).
- * - [Slot.CASE]: right turntable slot (transparent PNG / WebP / GIF / looping MP4).
+ * Delegates classification rules to [MediaFileClassifier] and isolated preset storage to
+ * [PopupPresetStore] so proprietary assets stay strictly inside `filesDir` and never enter Git.
  */
 object PopupHeroMediaStore {
     enum class Slot(
@@ -31,72 +30,58 @@ object PopupHeroMediaStore {
         CASE("popup_hero_case", "popup_hero_case.meta", "popup_hero_case.config.json"),
     }
 
-    enum class MediaKind { IMAGE, VIDEO, MODEL }
-
     sealed class LoadedMedia {
         data class Image(val drawable: Drawable) : LoadedMedia()
         data class Video(val file: File, val config: PopupVideoConfig? = null) : LoadedMedia()
         data class Model(val file: File) : LoadedMedia()
     }
 
-    const val MAX_IMAGE_BYTES = 12L * 1024L * 1024L
-    const val MAX_VIDEO_BYTES = 24L * 1024L * 1024L
+    const val MAX_IMAGE_BYTES = MediaFileClassifier.MAX_IMAGE_BYTES
+    const val MAX_VIDEO_BYTES = MediaFileClassifier.MAX_VIDEO_BYTES
     const val MAX_MODEL_BYTES = PopupModelDocument.MAX_MODEL_BYTES
     private const val MAX_DECODE_PX = 1080
+    private val slotFileNames: List<String> = Slot.entries.map { it.fileName }
 
-    fun isAllowedByteSize(bytes: Long, kind: MediaKind = MediaKind.IMAGE): Boolean {
-        val cap = when (kind) {
-            MediaKind.VIDEO -> MAX_VIDEO_BYTES
-            MediaKind.MODEL -> MAX_MODEL_BYTES
-            MediaKind.IMAGE -> MAX_IMAGE_BYTES
-        }
-        return bytes in 1L..cap
-    }
+    fun presetsRoot(context: Context): File = PopupPresetStore.presetsRoot(context)
 
-    fun classifyMimeType(mimeType: String?): MediaKind {
-        val lower = mimeType?.lowercase(Locale.US).orEmpty()
-        return when {
-            lower.startsWith("video/") -> MediaKind.VIDEO
-            lower == "model/gltf-binary" || lower == "model/gltf+binary" -> MediaKind.MODEL
-            else -> MediaKind.IMAGE
-        }
-    }
+    fun presetDir(context: Context, preset: PopupPresetStore.Preset): File =
+        PopupPresetStore.presetDir(context, preset)
 
-    fun classifyFileName(fileName: String?): MediaKind? {
-        val lower = fileName?.lowercase(Locale.US).orEmpty()
-        return when {
-            lower.endsWith(".glb") || lower.endsWith(".vfxms") -> MediaKind.MODEL
-            lower.endsWith(".mp4") || lower.endsWith(".webm") -> MediaKind.VIDEO
-            else -> null
-        }
-    }
+    fun activePreset(context: Context): PopupPresetStore.Preset? =
+        PopupPresetStore.activePreset(context)
 
-    fun detectVideoHeader(header: ByteArray): Boolean {
-        if (header.size >= 12) {
-            // MP4 / MOV ISO BMFF box ("ftyp" at offset 4)
-            if (header[4] == 'f'.code.toByte() &&
-                header[5] == 't'.code.toByte() &&
-                header[6] == 'y'.code.toByte() &&
-                header[7] == 'p'.code.toByte()
-            ) return true
-            // WebM / MKV EBML header (1A 45 DF A3)
-            if ((header[0].toInt() and 0xFF) == 0x1A &&
-                (header[1].toInt() and 0xFF) == 0x45 &&
-                (header[2].toInt() and 0xFF) == 0xDF &&
-                (header[3].toInt() and 0xFF) == 0xA3
-            ) return true
-        }
-        return false
-    }
+    fun setActivePreset(context: Context, preset: PopupPresetStore.Preset?): Boolean =
+        PopupPresetStore.setActivePreset(context, preset)
+
+    fun hasPresetMedia(context: Context, preset: PopupPresetStore.Preset): Boolean =
+        PopupPresetStore.hasPresetMedia(
+            context.applicationContext.filesDir,
+            preset,
+            slotFileNames,
+        )
+
+    fun isAllowedByteSize(
+        bytes: Long,
+        kind: MediaFileClassifier.MediaKind = MediaFileClassifier.MediaKind.IMAGE,
+    ): Boolean = MediaFileClassifier.isAllowedByteSize(bytes, kind)
+
+    fun classifyMimeType(mimeType: String?): MediaFileClassifier.MediaKind =
+        MediaFileClassifier.classifyMimeType(mimeType)
+
+    fun classifyFileName(fileName: String?): MediaFileClassifier.MediaKind? =
+        MediaFileClassifier.classifyFileName(fileName)
+
+    fun detectVideoHeader(header: ByteArray): Boolean =
+        MediaFileClassifier.detectVideoHeader(header)
 
     fun mediaFile(context: Context, slot: Slot = Slot.FULL): File =
-        File(context.applicationContext.filesDir, slot.fileName)
+        File(PopupPresetStore.activeDir(context), slot.fileName)
 
     private fun metaFile(context: Context, slot: Slot): File =
-        File(context.applicationContext.filesDir, slot.metaFileName)
+        File(PopupPresetStore.activeDir(context), slot.metaFileName)
 
     fun configFile(context: Context, slot: Slot): File =
-        File(context.applicationContext.filesDir, slot.configFileName)
+        File(PopupPresetStore.activeDir(context), slot.configFileName)
 
     fun hasCustomMedia(context: Context, slot: Slot): Boolean {
         val file = mediaFile(context, slot)
@@ -119,9 +104,10 @@ object PopupHeroMediaStore {
                 Slot.CASE to "充电盒",
             )) {
                 if (hasCustomMedia(context, slot)) {
-                    val kindTag = when (readSavedKind(context, slot)) {
-                        MediaKind.MODEL -> "(3D)"
-                        else -> ""
+                    val kindTag = if (readSavedKind(context, slot) == MediaFileClassifier.MediaKind.MODEL) {
+                        "(3D)"
+                    } else {
+                        ""
                     }
                     val suffix = if (hasCustomConfig(context, slot)) "+配置" else ""
                     add(label + kindTag + suffix)
@@ -130,24 +116,30 @@ object PopupHeroMediaStore {
                 }
             }
         }
+        val prefix = activePreset(context)?.let { "${it.shortLabel} · " }.orEmpty()
         return if (active.isEmpty()) {
-            "默认回退 3D 着色器（未导入官方/自备高清素材）"
+            "${prefix}默认回退 3D 着色器（当前槽位无素材）"
         } else {
-            "已导入本地素材：${active.joinToString(" / ")}"
+            "${prefix}已加载：${active.joinToString(" / ")}"
         }
     }
 
-    fun importFromUri(context: Context, slot: Slot, uri: Uri): Result<MediaKind> = runCatching {
+    fun importFromUri(
+        context: Context,
+        slot: Slot,
+        uri: Uri,
+    ): Result<MediaFileClassifier.MediaKind> = runCatching {
         val app = context.applicationContext
         val mime = runCatching { app.contentResolver.getType(uri) }.getOrNull()
         val displayName = queryDisplayName(app, uri)
         val hintedKind = classifyFileName(displayName) ?: classifyMimeType(mime)
         val cap = when (hintedKind) {
-            MediaKind.VIDEO -> MAX_VIDEO_BYTES
-            MediaKind.MODEL -> MAX_MODEL_BYTES
-            MediaKind.IMAGE -> max(MAX_VIDEO_BYTES, MAX_MODEL_BYTES)
+            MediaFileClassifier.MediaKind.VIDEO -> MAX_VIDEO_BYTES
+            MediaFileClassifier.MediaKind.MODEL -> MAX_MODEL_BYTES
+            MediaFileClassifier.MediaKind.IMAGE -> max(MAX_VIDEO_BYTES, MAX_MODEL_BYTES)
         }
-        val temp = File(app.filesDir, "${slot.fileName}.tmp")
+        val targetDir = PopupPresetStore.activeDir(app).apply { mkdirs() }
+        val temp = File(targetDir, "${slot.fileName}.tmp")
         val header = ByteArray(16)
         var headerLen = 0
         var total = 0L
@@ -167,37 +159,34 @@ object PopupHeroMediaStore {
                         }
                         total += read
                         if (total > cap) {
-                            val mb = cap / (1024L * 1024L)
-                            error("文件超过 $mb MB 上限")
+                            error("文件超过 ${cap / (1024L * 1024L)} MB 上限")
                         }
                         dst.write(buffer, 0, read)
                     }
                 }
             }
             val actualKind = when {
-                hintedKind == MediaKind.MODEL || PopupModelDocument.isModelFile(temp) -> MediaKind.MODEL
-                hintedKind == MediaKind.VIDEO || detectVideoHeader(header.copyOf(headerLen)) -> MediaKind.VIDEO
-                else -> MediaKind.IMAGE
+                hintedKind == MediaFileClassifier.MediaKind.MODEL || PopupModelDocument.isModelFile(temp) ->
+                    MediaFileClassifier.MediaKind.MODEL
+                hintedKind == MediaFileClassifier.MediaKind.VIDEO || detectVideoHeader(header.copyOf(headerLen)) ->
+                    MediaFileClassifier.MediaKind.VIDEO
+                else -> MediaFileClassifier.MediaKind.IMAGE
             }
             if (!isAllowedByteSize(total, actualKind)) {
-                val mb = when (actualKind) {
-                    MediaKind.MODEL -> MAX_MODEL_BYTES
-                    MediaKind.VIDEO -> MAX_VIDEO_BYTES
-                    MediaKind.IMAGE -> MAX_IMAGE_BYTES
-                } / (1024L * 1024L)
+                val mb = MediaFileClassifier.maxBytesFor(actualKind) / (1024L * 1024L)
                 error("文件为空或超过 $mb MB 上限")
             }
             when (actualKind) {
-                MediaKind.MODEL -> {
+                MediaFileClassifier.MediaKind.MODEL -> {
                     require(PopupModelDocument.parse(temp.readBytes()) != null) {
                         "3D 模型校验失败（仅支持自包含的 .glb 或 .vfxms，不含外部贴图 URI）"
                     }
                 }
-                MediaKind.IMAGE -> {
+                MediaFileClassifier.MediaKind.IMAGE -> {
                     val probe = decodeFile(temp)
                     if (probe is AnimatedImageDrawable) probe.stop()
                 }
-                MediaKind.VIDEO -> Unit
+                MediaFileClassifier.MediaKind.VIDEO -> Unit
             }
             val dest = mediaFile(app, slot)
             if (dest.exists()) dest.delete()
@@ -209,27 +198,16 @@ object PopupHeroMediaStore {
         }
     }
 
-    private fun readSavedKind(context: Context, slot: Slot): MediaKind? = runCatching {
-        val raw = metaFile(context, slot).takeIf { it.isFile }?.readText()?.trim()
-        raw?.let(MediaKind::valueOf)
-    }.getOrNull()
-
-    private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-    }.getOrNull()
-
     fun importConfigFromUri(context: Context, slot: Slot, uri: Uri): Result<PopupVideoConfig> = runCatching {
         val app = context.applicationContext
-        val temp = File(app.filesDir, "${slot.configFileName}.tmp")
+        val targetDir = PopupPresetStore.activeDir(app).apply { mkdirs() }
+        val temp = File(targetDir, "${slot.configFileName}.tmp")
         var total = 0L
         try {
             val input = app.contentResolver.openInputStream(uri)
                 ?: error("无法读取所选配置文件")
             val raw = input.use { src ->
-                val out = java.io.ByteArrayOutputStream()
+                val out = ByteArrayOutputStream()
                 val buffer = ByteArray(8 * 1024)
                 while (true) {
                     val read = src.read(buffer)
@@ -262,6 +240,10 @@ object PopupHeroMediaStore {
     }
 
     fun clearAll(context: Context): Boolean {
+        if (activePreset(context) != null) {
+            // Preserve isolated preset folders; only switch back to the default legacy root.
+            return setActivePreset(context, null)
+        }
         var ok = true
         for (slot in Slot.entries) {
             val f = mediaFile(context, slot)
@@ -278,10 +260,10 @@ object PopupHeroMediaStore {
         val file = mediaFile(context, slot)
         if (!file.isFile || file.length() <= 0L) return null
         val savedKind = readSavedKind(context, slot)
-        if (savedKind == MediaKind.MODEL || PopupModelDocument.isModelFile(file)) {
+        if (savedKind == MediaFileClassifier.MediaKind.MODEL || PopupModelDocument.isModelFile(file)) {
             return LoadedMedia.Model(file)
         }
-        val isVideo = savedKind == MediaKind.VIDEO || runCatching {
+        val isVideo = savedKind == MediaFileClassifier.MediaKind.VIDEO || runCatching {
             file.inputStream().use {
                 val buf = ByteArray(16)
                 val n = it.read(buf)
@@ -291,6 +273,18 @@ object PopupHeroMediaStore {
         if (isVideo) return LoadedMedia.Video(file, loadConfig(context, slot))
         return runCatching { LoadedMedia.Image(decodeFile(file)) }.getOrNull()
     }
+
+    private fun readSavedKind(context: Context, slot: Slot): MediaFileClassifier.MediaKind? = runCatching {
+        val raw = metaFile(context, slot).takeIf { it.isFile }?.readText()?.trim()
+        raw?.let(MediaFileClassifier.MediaKind::valueOf)
+    }.getOrNull()
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+    }.getOrNull()
 
     private fun decodeFile(file: File): Drawable {
         val source = ImageDecoder.createSource(file)

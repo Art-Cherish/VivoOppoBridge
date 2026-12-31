@@ -1,5 +1,7 @@
 package dev.ecobridge.vivooppo.ui
 
+import dev.ecobridge.vivooppo.ui.media.MediaFileClassifier
+
 import dev.ecobridge.vivooppo.ipc.BridgeSettings
 import dev.ecobridge.vivooppo.ipc.BridgeState
 import org.junit.Assert.assertFalse
@@ -124,16 +126,16 @@ class ConnectionPopupPolicyTest {
 
     @Test
     fun heroMediaSizeAndHeaderGuardsWorkForImagesAndVideos() {
-        assertFalse(PopupHeroMediaStore.isAllowedByteSize(0L, PopupHeroMediaStore.MediaKind.IMAGE))
-        assertFalse(PopupHeroMediaStore.isAllowedByteSize(-1L, PopupHeroMediaStore.MediaKind.IMAGE))
-        assertTrue(PopupHeroMediaStore.isAllowedByteSize(1024L, PopupHeroMediaStore.MediaKind.IMAGE))
-        assertTrue(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_IMAGE_BYTES, PopupHeroMediaStore.MediaKind.IMAGE))
-        assertFalse(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_IMAGE_BYTES + 1L, PopupHeroMediaStore.MediaKind.IMAGE))
-        assertTrue(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_VIDEO_BYTES, PopupHeroMediaStore.MediaKind.VIDEO))
-        assertFalse(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_VIDEO_BYTES + 1L, PopupHeroMediaStore.MediaKind.VIDEO))
+        assertFalse(PopupHeroMediaStore.isAllowedByteSize(0L, MediaFileClassifier.MediaKind.IMAGE))
+        assertFalse(PopupHeroMediaStore.isAllowedByteSize(-1L, MediaFileClassifier.MediaKind.IMAGE))
+        assertTrue(PopupHeroMediaStore.isAllowedByteSize(1024L, MediaFileClassifier.MediaKind.IMAGE))
+        assertTrue(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_IMAGE_BYTES, MediaFileClassifier.MediaKind.IMAGE))
+        assertFalse(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_IMAGE_BYTES + 1L, MediaFileClassifier.MediaKind.IMAGE))
+        assertTrue(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_VIDEO_BYTES, MediaFileClassifier.MediaKind.VIDEO))
+        assertFalse(PopupHeroMediaStore.isAllowedByteSize(PopupHeroMediaStore.MAX_VIDEO_BYTES + 1L, MediaFileClassifier.MediaKind.VIDEO))
 
-        assertTrue(PopupHeroMediaStore.classifyMimeType("video/mp4") == PopupHeroMediaStore.MediaKind.VIDEO)
-        assertTrue(PopupHeroMediaStore.classifyMimeType("image/webp") == PopupHeroMediaStore.MediaKind.IMAGE)
+        assertTrue(PopupHeroMediaStore.classifyMimeType("video/mp4") == MediaFileClassifier.MediaKind.VIDEO)
+        assertTrue(PopupHeroMediaStore.classifyMimeType("image/webp") == MediaFileClassifier.MediaKind.IMAGE)
 
         val mp4Header = byteArrayOf(0, 0, 0, 0x20, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte())
         val webmHeader = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0, 0, 0, 0, 0, 0, 0, 0)

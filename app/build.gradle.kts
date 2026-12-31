@@ -11,8 +11,8 @@ android {
         applicationId = "dev.ecobridge.vivooppo"
         minSdk = 33
         targetSdk = 34
-        versionCode = 152
-        versionName = "1.5.0"
+        versionCode = 153
+        versionName = "1.5.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += "arm64-v8a"

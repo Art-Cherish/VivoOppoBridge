@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.5.1 — 2026-12-31
+
+### Fixed
+
+- **ConnectCenter disconnect state propagation**: fixed stale `OPPO Enco X3`
+  pill / card remaining visible after the earbuds disconnected (e.g. putting
+  them back into the case, turning Bluetooth off, or switching to another
+  Bluetooth audio device).
+  - `VivoBatteryHelperBridge.disconnect()` no longer silently returns when
+    `mDeviceBatteryRecordMap` no longer contains the device record: it falls
+    back to `adapter.getRemoteDevice(...)`, resets battery fields and `mIsBind`,
+    ensures `mDeviceLastServiceId` defaults to `"connect_center_headset_using"`,
+    and invokes `reportDeviceStatus(device, false)` before cleaning up maps.
+  - Hooked `ConnectCenterObserver.onGetDeviceConnection` to force offline
+    reporting for disconnected target devices (or confirmed bridge MACs with a
+    stale record) so ConnectCenter stops re-reporting stale active connections.
+  - Added `AudioProfileTracker` and updated `BluetoothBridgeHook` to handle
+    A2DP/HFP `STATE_DISCONNECTED`, `STATE_TURNING_OFF` / `STATE_OFF`, and
+    `ACL_DISCONNECTED`, scan connected profiles via `HeadsetService` /
+    `A2dpService` with `BluetoothDevice.isConnected()` fallback, run an 800 ms
+    disconnect verification check and 15 s watchdog reconcile, and guard session
+    publishes with `publishIfActive`.
+  - Cleared `ControlCenterBridgeHook` state cache on disconnect, switched
+    `VivoTwsBridgeHook` `isConnected` checks to require an active bridge state,
+    and cancelled pending connection popups in `BridgeProvider` when
+    disconnected.
+
+### Verified
+
+- 56 JVM unit tests (8 classes), 0 failures; Android Lint 0 errors.
+- Verified on vivo Android 17 / OriginOS 17.0: stale-state cleanup after
+  process restart, Bluetooth off/on UI clearing and recovery, in-case RFCOMM/ACL
+  disconnect while Bluetooth stays on (`reportDeviceStatus(false)` emitted
+  within 10 ms even when `hadRecord=false`), and manual lid-close / switch to
+  another Bluetooth device.
+
 ## 1.5.0 — 2026-12-27
 
 ### Added
